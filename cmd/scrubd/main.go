@@ -31,6 +31,7 @@ import (
 	"scrubd/internal/bastion"
 	"scrubd/internal/config"
 	"scrubd/internal/feed"
+	"scrubd/internal/hostctl"
 	"scrubd/internal/platform"
 	"scrubd/internal/policy"
 	"scrubd/internal/settings"
@@ -49,6 +50,8 @@ const usage = `用法：scrubd <指令>
   run                     在前景執行
   wan                     執行線路服務（固定 IP、DHCP、PPPoE），由 systemd 啟動
   service <動作>          系統服務：install、uninstall、start、stop、restart
+  host <動作>             主機維護：serve、update、lock、unlock、status、remove
+  console                 主機螢幕上的操作畫面，由 systemd 啟動
   hash-password           產生管理介面的密碼雜湊
   totp <帳號>             產生動態驗證碼密鑰
   rdp-fingerprint <位址:埠>  取得 RDP 目標的憑證指紋
@@ -119,6 +122,10 @@ func dispatch(cmd, path string, args []string) error {
 	case "ports-clear": // 供移除程式使用：服務異常結束時，清除留在主機防火牆的放行
 		autoopen.Clear(context.Background())
 		return nil
+	case "host":
+		return hostCommand(args)
+	case "console":
+		return hostctl.Console(version, len(args) > 0 && args[0] == "rescue")
 	case "hash-password":
 		return hashPassword()
 	case "totp":
@@ -382,6 +389,11 @@ func control(path string, args []string) error {
 	}
 	if err := errors.Join(controlWAN(path, action), controlDNS(action)); err != nil {
 		return err
+	}
+	if action == "install" {
+		if err := hostctl.InstallUnits(); err != nil {
+			return fmt.Errorf("主機維護服務：%w", err)
+		}
 	}
 	fmt.Println("完成")
 	return nil

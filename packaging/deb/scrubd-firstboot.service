@@ -6,7 +6,7 @@ After=network.target local-fs.target systemd-modules-load.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/lib/scrubd/install.sh --packaged --no-deps-update
+ExecStart=/usr/lib/scrubd/install.sh --packaged --first-boot --no-deps-update
 ExecStartPost=/usr/bin/systemctl disable scrubd-firstboot.service
 StandardInput=null
 TimeoutStartSec=15min

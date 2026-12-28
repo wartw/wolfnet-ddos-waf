@@ -533,6 +533,8 @@ EOF
   : >"$T/etc/scrubd-appliance"
   : >/run/scrubd-rescue
   if [[ -x $T/usr/lib/scrubd/deploy/appliance.sh ]]; then
+    # 主機的操作畫面與登入管制由主程式提供，要先放到正式位置；其餘設定在第一次開機完成。
+    in_target sh -c 'install -m 755 /usr/lib/scrubd/dist/scrubd-linux-* /usr/local/bin/scrubd'
     (umask 077; in_target /usr/lib/scrubd/deploy/appliance.sh >/run/scrubd-rescue)
   fi
   in_target update-grub

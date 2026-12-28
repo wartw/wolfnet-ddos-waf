@@ -54,7 +54,7 @@ export function accessPage(ui) {
       h('div', { class: 'tiles' }, tile('可登入的來源', d.local_only ? '只限本機' : n ? `${n} 筆` : '不限制', n || d.local_only ? '其他來源在連線時就會中斷' : '任何能連到這個介面的人都能嘗試登入'),
         tile('封鎖中', d.bans.length.toLocaleString(), '因為登入失敗過多'), tile('你目前的 IP', h('span', { class: 'addr' }, d.you), d.local ? '從本機或 SSH 轉送連入，不受限制' : '')),
       h('h2', {}, '設定'), form(d),
-      h('p', { class: 'dim' }, '萬一被擋在外面，仍可用 SSH 登入這台主機，再以 SSH 轉送開啟管理介面。'),
+      h('p', { class: 'dim' }, '萬一被擋在外面，可以用 SSH 登入這台主機，再以 SSH 轉送開啟管理介面；已關閉主機登入時，請在主機螢幕的操作畫面解除。'),
       h('h2', {}, `封鎖中（${d.bans.length}）`), table([['來源', b => b.prefix, 'nw'], ...origin('prefix'), ['開始', b => when(b.since), 'nw'], ['到期', b => when(b.until), 'nw'], ['累計封鎖', b => b.count + ' 次', 'num'], ['期間又嘗試', b => b.denied.toLocaleString() + ' 次', 'num'],
         ['', b => h('button', { class: 'small', onclick: () => run(async () => { await api('access/unban', { prefix: b.prefix }); await render(); }, '已解除封鎖') }, '解除')]], d.bans, '目前沒有封鎖任何來源'),
       (n > 0 || d.denied.length > 0) && h('h2', {}, '不在允許名單而被拒絕'),

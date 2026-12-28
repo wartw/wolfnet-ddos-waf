@@ -31,6 +31,7 @@ import (
 	"scrubd/internal/engine"
 	"scrubd/internal/feed"
 	"scrubd/internal/geo"
+	"scrubd/internal/hostctl"
 	"scrubd/internal/httpx"
 	"scrubd/internal/netguard"
 	"scrubd/internal/notify"
@@ -298,6 +299,10 @@ func start(ctx context.Context, path string) (err error) {
 		for _, k := range []string{"bastion.users", "bastion.targets"} {
 			store.Live(k, func(c *config.Config) error { return deps.Bastion.Reload(c.Bastion) })
 		}
+	}
+	if hostctl.Installed() {
+		deps.Host = hostctl.NewClient(filepath.Join(dir, "host-journal"), events, log)
+		mods = append(mods, deps.Host)
 	}
 	if cfg.Admin.Enabled {
 		a, err := admin.New(cfg.Admin, dir, deps)

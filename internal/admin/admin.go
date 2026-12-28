@@ -37,6 +37,7 @@ import (
 	"scrubd/internal/engine"
 	"scrubd/internal/feed"
 	"scrubd/internal/geo"
+	"scrubd/internal/hostctl"
 	"scrubd/internal/httpx"
 	"scrubd/internal/loginguard"
 	"scrubd/internal/netguard"
@@ -86,6 +87,7 @@ type Deps struct {
 	SDWAN    *sdwan.Manager
 	QoS      *qos.Manager
 	Ports    *autoopen.Manager
+	Host     *hostctl.Client // 更新、重新開機與主機登入管制
 	Netguard *netguard.Manager
 	Gateway  bool
 	Events   *core.Events
@@ -262,6 +264,7 @@ func (s *Server) routes() http.Handler {
 
 	s.xdrRoutes(mux)
 	s.dhcpRoutes(view, admin)
+	s.hostRoutes(admin)
 	s.settingsRoutes(view, admin)
 
 	// 弱點清單等於攻擊指南，連檢視都只開放給管理員。
@@ -370,7 +373,7 @@ func (s *Server) whoami(c call) (any, error) {
 		"backend": s.d.Backend.Name(), "caps": s.d.Backend.Caps(), "dry_run": s.d.Guard.DryRun(),
 		"features": map[string]bool{"scrub": s.d.Engine != nil, "engine": s.d.Modes != nil, "policy": s.d.Policy != nil, "feeds": s.d.Feeds != nil,
 			"web": s.d.Web != nil, "certs": s.d.Certs != nil || s.d.Web != nil, "bastion": s.d.Bastion != nil, "dns": s.d.DNS != nil, "dhcp": s.d.DHCP != nil, "samples": s.d.Samples != nil, "apps": s.d.Apps != nil, "inspect": s.d.Inspect != nil, "geo": s.d.Geo != nil,
-			"cases": s.d.Cases != nil, "edr": s.d.EDR != nil, "notify": s.d.Notify != nil, "analysis": s.d.Analysis != nil, "vulns": s.d.Vulns.Get() != nil, "syslog": s.d.Syslog.Get() != nil, "settings": s.d.Settings != nil, "sdwan": s.d.SDWAN != nil, "qos": s.d.QoS != nil, "netguard": s.d.Netguard != nil},
+			"cases": s.d.Cases != nil, "edr": s.d.EDR != nil, "notify": s.d.Notify != nil, "analysis": s.d.Analysis != nil, "vulns": s.d.Vulns.Get() != nil, "syslog": s.d.Syslog.Get() != nil, "settings": s.d.Settings != nil, "sdwan": s.d.SDWAN != nil, "qos": s.d.QoS != nil, "host": s.d.Host != nil, "netguard": s.d.Netguard != nil},
 	}, nil
 }
 

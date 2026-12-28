@@ -167,6 +167,9 @@ func (s *Store) commitLocked() error {
 	return nil
 }
 
+// Keep 保留 path 目前的內容，取消等待中的自動復原。只能在服務沒有執行時呼叫，供主機操作畫面使用。
+func Keep(path string) error { return (&Store{path: path}).commitLocked() }
+
 // uploadRE 是本系統產生的檔名；其他檔案不會被清除。
 var uploadRE = regexp.MustCompile(`^[0-9a-f]{24}\.(txt|crt|key)$`)
 
