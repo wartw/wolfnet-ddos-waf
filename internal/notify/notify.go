@@ -26,10 +26,7 @@ import (
 
 const (
 	maxChannels = 20
-	queueSize   = 200
-	perMinute   = 10 // 每個通道每分鐘最多送出的訊息數，超過時合併
 	maxTries    = 6
-	repeatGap   = 10 * time.Minute // 相同系統告警的最短間隔
 )
 
 // 通道種類。
@@ -59,6 +56,8 @@ type Channel struct {
 	Severity int    `json:"severity"` // 只送出這個等級以上（數字越小越嚴重）
 	Escalate bool   `json:"escalate"` // 只接收逾時升級的通知，適合主管或備援人員
 	System   bool   `json:"system"`   // 是否接收系統告警，例如引擎故障
+	Gap      int    `json:"gap"`      // 兩則通知至少間隔幾秒，期間的告警合併成一則；0 為不限
+	PerHour  int    `json:"per_hour"` // 每小時最多幾則，超過時延後並合併；0 為不限
 
 	Target string `json:"target"` // telegram：聊天室編號；email：收件人；syslog：位址；webhook：網址
 	Secret string `json:"secret,omitempty"`
@@ -78,14 +77,16 @@ type Status struct {
 	LastError string    `json:"last_error"`
 	ErrorAt   time.Time `json:"error_at"`
 	Sent      int       `json:"sent"`
-	Dropped   int       `json:"dropped"`
+	Dropped   int       `json:"dropped"` // 重試後仍然失敗的訊息數
+	Merged    int       `json:"merged"`  // 併入摘要的告警數
 	Waiting   int       `json:"waiting"`
 }
 
 // worker 是一個通道的執行狀態。
 type worker struct {
 	ch     Channel
-	queue  chan Message
+	box    *box
+	hist   *history
 	cancel context.CancelFunc
 
 	mu     sync.Mutex
@@ -103,12 +104,18 @@ type Notifier struct {
 	workers map[string]*worker
 	ctx     context.Context
 	wg      sync.WaitGroup
-	recent  map[string]time.Time // 系統告警最近一次送出的時間
+	limits  Limits
+	groups  map[string]*group // 正在合併的同類告警
+	hist    history
 }
 
 // New 載入通道設定。
 func New(dataDir, node string, events *core.Events) (*Notifier, error) {
-	n := &Notifier{path: filepath.Join(dataDir, "notify.json"), node: node, events: events, workers: map[string]*worker{}, recent: map[string]time.Time{}}
+	n := &Notifier{path: filepath.Join(dataDir, "notify.json"), node: node, events: events, workers: map[string]*worker{}, limits: defaultLimits(), groups: map[string]*group{}}
+	if err := n.loadLimits(); err != nil {
+		return nil, err
+	}
+	n.hist.load(n.file("notify-history.json"))
 	b, err := os.ReadFile(n.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return n, nil
@@ -119,7 +126,74 @@ func New(dataDir, node string, events *core.Events) (*Notifier, error) {
 	if err := json.Unmarshal(b, &n.list); err != nil {
 		return nil, fmt.Errorf("%s 內容損壞：%w", n.path, err)
 	}
+	// 0.18.0 以前的設定沒有限速欄位，補上該種類的預設值。
+	var old []struct {
+		Gap     *int `json:"gap"`
+		PerHour *int `json:"per_hour"`
+	}
+	if err := json.Unmarshal(b, &old); err != nil {
+		return nil, fmt.Errorf("%s 內容損壞：%w", n.path, err)
+	}
+	for i := range n.list {
+		gap, hour := defaultRate(n.list[i].Kind)
+		if old[i].Gap == nil {
+			n.list[i].Gap = gap
+		}
+		if old[i].PerHour == nil {
+			n.list[i].PerHour = hour
+		}
+	}
 	return n, nil
+}
+
+// file 回傳與通道設定同目錄的檔案位置。
+func (n *Notifier) file(name string) string { return filepath.Join(filepath.Dir(n.path), name) }
+
+// loadLimits 載入共用閥值；沒有檔案時使用預設值。
+func (n *Notifier) loadLimits() error {
+	p := n.file("notify-limits.json")
+	b, err := os.ReadFile(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &n.limits)
+	}
+	if err == nil {
+		err = n.limits.validate()
+	}
+	if err != nil {
+		return fmt.Errorf("%s 無法使用：%w", p, err)
+	}
+	return nil
+}
+
+// Limits 回傳共用閥值。
+func (n *Notifier) Limits() Limits {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.limits
+}
+
+// MinEvents 回傳中、低等級的案件要累積幾件事件才通知。
+func (n *Notifier) MinEvents() int { return n.Limits().MinEvents }
+
+// SetLimits 修改共用閥值，立即生效。
+func (n *Notifier) SetLimits(l Limits) error {
+	if err := l.validate(); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(l, "", " ")
+	if err != nil {
+		return err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err := policy.WriteFileAtomic(n.file("notify-limits.json"), b); err != nil {
+		return err
+	}
+	n.limits = l
+	return nil
 }
 
 // Name 回傳模組名稱。
@@ -132,23 +206,72 @@ func (n *Notifier) Run(ctx context.Context) error {
 	for _, c := range n.list {
 		n.startLocked(c)
 	}
+	n.resumeLocked(time.Now())
 	n.mu.Unlock()
-	<-ctx.Done()
-	n.wg.Wait()
-	return nil
+	t, saved := time.NewTicker(time.Second), time.Now()
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			n.wg.Wait()
+			n.hist.flush(n.file("notify-history.json"))
+			return nil
+		case now := <-t.C:
+			n.sweep(now)
+			if now.Sub(saved) >= 10*time.Second {
+				saved = now
+				n.hist.flush(n.file("notify-history.json"))
+			}
+		}
+	}
+}
+
+// resumeLocked 把上次停止時還沒送出的告警放回佇列；太舊的只留在紀錄。呼叫者必須持有鎖。
+func (n *Notifier) resumeLocked(now time.Time) {
+	type todo struct {
+		r  *Record
+		id string
+	}
+	var list []todo
+	n.hist.mu.Lock()
+	for _, r := range n.hist.list {
+		for id, state := range r.Channels {
+			if state == stateWaiting {
+				list = append(list, todo{r, id})
+			}
+		}
+	}
+	n.hist.mu.Unlock()
+	for _, x := range list {
+		w := n.workers[x.id]
+		if w == nil || now.Sub(x.r.Last) > resumeAge {
+			n.hist.mark([]*Record{x.r}, x.id, stateGone)
+			continue
+		}
+		m := Message{Time: x.r.Last, Severity: x.r.Severity, Title: x.r.Title, Text: x.r.Text, Case: x.r.Case, Escalate: x.r.Escalate}
+		w.box.put(item{m, x.r}, m.Escalate || m.Severity <= n.limits.Urgent)
+	}
 }
 
 // startLocked 啟動一個通道；尚未開始執行或通道停用時不做事。呼叫者必須持有鎖。
 func (n *Notifier) startLocked(c Channel) {
-	if old := n.workers[c.ID]; old != nil {
+	old, b := n.workers[c.ID], newBox()
+	if old != nil {
 		old.cancel()
 		delete(n.workers, c.ID)
+		b = old.box // 保留等待中的告警與限速狀態
 	}
 	if n.ctx == nil || n.ctx.Err() != nil || !c.Enabled {
+		n.hist.mark(b.drain(), c.ID, stateGone)
 		return
 	}
 	ctx, cancel := context.WithCancel(n.ctx)
-	w := &worker{ch: c, queue: make(chan Message, queueSize), cancel: cancel}
+	w := &worker{ch: c, box: b, hist: &n.hist, cancel: cancel}
+	if old != nil {
+		old.mu.Lock()
+		w.status = old.status
+		old.mu.Unlock()
+	}
 	n.workers[c.ID] = w
 	n.wg.Go(func() { w.run(ctx, n.node) })
 }
@@ -156,47 +279,49 @@ func (n *Notifier) startLocked(c Channel) {
 // OnIncident 不直接通知；結構化事件由案件模組彙整後才送出，避免洗版。
 func (n *Notifier) OnIncident(core.Incident) {}
 
-// OnEvent 送出「警示」等級的系統事件。主機與 AD 的事件已由案件通知，不重複送。
+// OnEvent 送出「警示」等級的系統事件，以及 DoS 防護偵測到大量封包的事件。
+// 主機與 AD 的事件已由案件通知，不重複送。
 func (n *Notifier) OnEvent(e core.Event) {
-	if e.Level != "alert" || e.Module == "edr" || strings.HasPrefix(e.Text, core.ADAlertPrefix) {
+	severity := 2
+	switch {
+	case e.Module == "netguard" && e.Level == "warn":
+		severity = 3
+	case e.Level != "alert" || e.Module == "edr" || strings.HasPrefix(e.Text, core.ADAlertPrefix):
 		return
 	}
-	key := e.Module + "\x00" + e.Text
-	n.mu.Lock()
-	for k, t := range n.recent {
-		if e.Time.Sub(t) > repeatGap {
-			delete(n.recent, k)
-		}
-	}
-	_, dup := n.recent[key]
-	if !dup && len(n.recent) < 1000 {
-		n.recent[key] = e.Time
-	}
-	n.mu.Unlock()
-	if !dup {
-		n.Send(Message{Time: e.Time, Severity: 2, Title: "系統警示", Text: e.Text})
-	}
+	n.submit(Message{Time: e.Time, Severity: severity, Title: "系統警示", Text: e.Text}, e.Module+"\x00"+e.Text)
 }
 
-// Send 把告警放進所有符合條件的通道，立即返回。通道塞滿時捨棄並計數。
-func (n *Notifier) Send(m Message) {
+// Send 送出一則告警，立即返回。
+func (n *Notifier) Send(m Message) { n.submit(m, "") }
+
+// submit 合併同類告警，再交給符合條件的通道。系統警示的標題都相同，改以 kind 分類。
+func (n *Notifier) submit(m Message, kind string) {
 	if m.Time.IsZero() {
 		m.Time = time.Now()
 	}
 	m.Title, m.Text = oneLine(m.Title, 200), clip(m.Text, 1500)
+	key := groupKey(m, kind)
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	for _, w := range n.workers {
+	if !m.Escalate && n.holdLocked(key, m) { // 升級通知本身已逐次拉長間隔，不合併
+		return
+	}
+	r := n.hist.add(m)
+	if !m.Escalate {
+		n.openLocked(key, m, r)
+	}
+	n.routeLocked(m, r)
+}
+
+// routeLocked 把告警放進所有符合條件的通道。呼叫者必須持有鎖。
+func (n *Notifier) routeLocked(m Message, r *Record) {
+	for id, w := range n.workers {
 		if m.Severity > w.ch.Severity || (w.ch.Escalate && !m.Escalate) || (m.Case == "" && !w.ch.System) {
 			continue
 		}
-		select {
-		case w.queue <- m:
-		default:
-			w.mu.Lock()
-			w.status.Dropped++
-			w.mu.Unlock()
-		}
+		n.hist.mark([]*Record{r}, id, stateWaiting)
+		w.box.put(item{m, r}, m.Escalate || m.Severity <= n.limits.Urgent)
 	}
 }
 
@@ -218,67 +343,50 @@ func clip(s string, max int) string {
 	return s
 }
 
-// run 依序送出佇列中的告警。
+// run 依限速送出等待中的告警，直到 ctx 結束。
 func (w *worker) run(ctx context.Context, node string) {
-	var sent []time.Time // 最近一分鐘送出的時間
-	for {
-		var m Message
-		select {
-		case <-ctx.Done():
-			return
-		case m = <-w.queue:
-		}
-		now := time.Now()
-		sent = slices.DeleteFunc(sent, func(t time.Time) bool { return now.Sub(t) > time.Minute })
-		if len(sent) >= perMinute {
-			if !wait(ctx, sent[0].Add(time.Minute).Sub(now)) {
-				return
+	for ctx.Err() == nil {
+		j, d := w.box.next(w.ch, time.Now())
+		if j == nil {
+			if d == 0 {
+				d = time.Hour
 			}
-			m = w.merge(m)
-		}
-		sent = append(sent, time.Now())
-		w.deliver(ctx, m, node)
-	}
-}
-
-// merge 把佇列中等待的告警合併成一則，保留最嚴重的等級。
-func (w *worker) merge(first Message) Message {
-	all := []Message{first}
-	for len(all) < queueSize {
-		select {
-		case m := <-w.queue:
-			all = append(all, m)
+			t := time.NewTimer(d)
+			select {
+			case <-ctx.Done():
+			case <-w.box.wake:
+			case <-t.C:
+			}
+			t.Stop()
 			continue
-		default:
 		}
-		break
-	}
-	if len(all) == 1 {
-		return first
-	}
-	slices.SortStableFunc(all, func(a, b Message) int { return a.Severity - b.Severity })
-	out := Message{Time: time.Now(), Severity: all[0].Severity, Title: fmt.Sprintf("合併 %d 則告警", len(all)), Case: all[0].Case}
-	var b strings.Builder
-	for i, m := range all {
-		if i == 10 {
-			fmt.Fprintf(&b, "另有 %d 則，請看管理介面", len(all)-10)
-			break
+		if ok := w.deliver(ctx, j.m, node); ctx.Err() != nil && !ok {
+			if !w.box.back(*j) {
+				w.hist.mark(j.records(), w.ch.ID, stateGone)
+			}
+			return
+		} else if !ok {
+			w.hist.mark(j.records(), w.ch.ID, stateFailed)
+		} else if j.from.size() > 1 {
+			w.hist.mark(j.records(), w.ch.ID, stateMerged)
+			w.mu.Lock()
+			w.status.Merged += j.from.size()
+			w.mu.Unlock()
+		} else {
+			w.hist.mark(j.records(), w.ch.ID, stateSent)
 		}
-		fmt.Fprintf(&b, "［%s］%s\n", severityText(m.Severity), m.Title)
 	}
-	out.Text = strings.TrimSpace(b.String())
-	return out
 }
 
-// deliver 送出一則告警；失敗時逐次拉長間隔重試。
-func (w *worker) deliver(ctx context.Context, m Message, node string) {
+// deliver 送出一則訊息並回報是否成功；失敗時逐次拉長間隔重試。
+func (w *worker) deliver(ctx context.Context, m Message, node string) bool {
 	gap := 2 * time.Second
 	for try := 1; ; try++ {
 		c, cancel := context.WithTimeout(ctx, 20*time.Second)
 		err := send(c, w.ch, m, node)
 		cancel()
-		if ctx.Err() != nil {
-			return
+		if err != nil && ctx.Err() != nil {
+			return false
 		}
 		w.mu.Lock()
 		if err == nil {
@@ -293,11 +401,11 @@ func (w *worker) deliver(ctx context.Context, m Message, node string) {
 		}
 		w.mu.Unlock()
 		if err == nil {
-			return
+			return true
 		}
 		slog.Warn("告警通知失敗", "channel", w.ch.Name, "try", try, "err", err)
 		if try == maxTries || !wait(ctx, gap) {
-			return
+			return false
 		}
 		gap *= 3
 	}
@@ -326,7 +434,7 @@ func (n *Notifier) List() []Status {
 			w.mu.Lock()
 			s = w.status
 			w.mu.Unlock()
-			s.Waiting = len(w.queue)
+			s.Waiting = w.box.waiting()
 		}
 		s.Channel, s.HasSecret = c, c.Secret != ""
 		s.Secret = ""
@@ -390,6 +498,7 @@ func (n *Notifier) Delete(id string) error {
 	if w := n.workers[id]; w != nil {
 		w.cancel()
 		delete(n.workers, id)
+		n.hist.mark(w.box.drain(), id, stateGone)
 	}
 	return nil
 }

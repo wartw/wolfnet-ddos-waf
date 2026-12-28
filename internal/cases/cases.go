@@ -104,6 +104,7 @@ type Case struct {
 	Events     int            `json:"events"`
 	Graded     bool           `json:"graded"` // 嚴重度已由人員決定
 	Mass       bool           `json:"mass"`   // 大規模攻擊案件，不列出個別來源
+	Held       bool           `json:"held"`   // 事件數還沒達到通知閥值，尚未通知
 	Timeline   []Entry        `json:"timeline,omitempty"`
 	Notes      []Note         `json:"notes,omitempty"`
 }
@@ -147,7 +148,11 @@ type Responder interface {
 }
 
 // Sender 送出告警，由 notify 模組實作。
-type Sender interface{ Send(notify.Message) }
+type Sender interface {
+	Send(notify.Message)
+	// MinEvents 是中、低等級的案件要累積幾件事件才通知。
+	MinEvents() int
+}
 
 // trail 是一個來源在一小時內出現過的層面。
 type trail struct {
@@ -353,6 +358,8 @@ func (m *Manager) handle(i core.Incident) {
 		if c.Severity < before {
 			m.dueLocked(c, now)
 			m.announceLocked(c, "案件升為"+severityName(c.Severity))
+		} else if c.Held && c.Status == StatusNew && c.Events >= m.send.MinEvents() {
+			m.announceLocked(c, "新案件")
 		}
 	}
 	m.isolateLocked(c, i)
@@ -556,7 +563,11 @@ func (m *Manager) gradeLocked(c *Case) {
 }
 
 // announceLocked 送出案件通知。內容只有摘要，不包含命令列。
+// 中、低等級的案件要累積到閥值才通知；嚴重與高等級一律立即通知。
 func (m *Manager) announceLocked(c *Case, what string) {
+	if c.Held = c.Severity >= 3 && c.Events < m.send.MinEvents(); c.Held {
+		return
+	}
 	m.send.Send(notify.Message{Severity: c.Severity, Case: c.ID, Title: what + "：" + c.Title, Text: summary(c)})
 }
 

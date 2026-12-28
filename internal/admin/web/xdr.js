@@ -7,6 +7,8 @@ const statuses = { new: ['待接手', 'bad'], working: ['處理中', 'mid'], con
 const resolutions = { fixed: '已處理', false_positive: '誤判', expected: '正常作業' };
 const layers = { web: '網站', login: '登入', network: '網路', host: '主機' };
 const hostStates = { online: ['連線中', 'good'], offline: ['失去聯絡', 'bad'], stopped: ['已停止', ''], pending: ['等待回報', 'mid'] };
+const delivery = { waiting: ['等待送出', 'mid'], sent: ['已送出', 'good'], merged: ['已併入摘要', 'good'], failed: ['失敗', 'bad'], gone: ['未送出', ''] };
+const rates = { telegram: [60, 20], email: [60, 20], syslog: [0, 0], webhook: [0, 0] }; // 各種通道預設的最短間隔（秒）與每小時上限
 const channels = { telegram: 'Telegram', email: 'Email', syslog: 'Syslog', webhook: 'Webhook' };
 const systems = [['linux-amd64', 'Linux（Intel、AMD 64 位元）'], ['linux-arm64', 'Linux（ARM 64 位元）'], ['linux-armv7', 'Linux（ARM 32 位元）'], ['linux-386', 'Linux（Intel、AMD 32 位元）'],
   ['windows-amd64', 'Windows（64 位元）'], ['windows-arm64', 'Windows（ARM）'], ['windows-386', 'Windows（32 位元）']];
@@ -171,28 +173,45 @@ export function xdrPages(ui) {
 
   /** 告警通知與處理流程頁。 */
   async function notifyPage(bg) {
-    const [list, flow] = await Promise.all([api('notify', undefined, bg), api('cases/settings', undefined, bg)]);
+    const [list, flow, limits, past] = await Promise.all([api('notify', undefined, bg), api('cases/settings', undefined, bg), api('notify/limits', undefined, bg), api('notify/history', undefined, bg)]);
+    const names = Object.fromEntries(list.map(c => [c.id, c.name]));
+    const editLimits = () => edit('通知閥值', [['repeat_minutes', '同類告警在幾分鐘內合併（0 為不合併）', 'text'], ['min_events', '中、低等級的案件累積幾件事件才通知（1 為立即通知）', 'text'],
+      ['urgent', '不受間隔與每小時上限影響的等級', 'select', [['1', '只有嚴重'], ['2', '高以上']]]], { repeat_minutes: String(limits.repeat_minutes), min_events: String(limits.min_events), urgent: String(limits.urgent) }, async v => {
+      const [repeat, min] = [whole(v.repeat_minutes), whole(v.min_events)];
+      if (repeat === null || min === null) return '請填入 0 以上的整數';
+      await api('notify/limits', { repeat_minutes: repeat, min_events: min, urgent: +v.urgent });
+    }, true);
     const ack = [1, 2, 3, 4].map(n => ['a' + n, severities[n][0] + '：幾分鐘內要接手（0 為不限）', 'text']);
     const editFlow = () => edit('處理期限與自動處置', [...ack, ['auto_isolate', '出現嚴重入侵跡象時自動隔離主機', 'check']], { ...Object.fromEntries([1, 2, 3, 4].map(n => ['a' + n, String(flow.ack_minutes[n])])), auto_isolate: flow.auto_isolate }, async v => {
       const n = [1, 2, 3, 4].map(i => Number(v['a' + i]));
       if (n.some(x => !Number.isInteger(x) || x < 0)) return '期限必須是 0 以上的整數';
       await api('cases/settings', { ack_minutes: [0, ...n], auto_isolate: v.auto_isolate });
     }, true);
-    return [head('告警通知', '新案件、案件升級與系統警示會送到這些通道。訊息只含摘要，不含命令列等細節。', Object.entries(channels).map(([k, t]) => h('button', { onclick: () => editChannel({ kind: k, enabled: true, severity: 3, system: true, proto: k === 'email' ? 'starttls' : 'udp' }) }, '新增 ' + t))),
+    return [head('告警通知', '新案件、案件升級與系統警示會送到這些通道。訊息只含摘要，不含命令列等細節。', Object.entries(channels).map(([k, t]) => h('button', { onclick: () => editChannel({ kind: k, enabled: true, severity: 3, system: true, proto: k === 'email' ? 'starttls' : 'udp', gap: rates[k][0], per_hour: rates[k][1] }) }, '新增 ' + t))),
       table([['名稱', c => c.name], ['種類', c => channels[c.kind], 'nw'], ['對象', c => c.target, 'wide'], ['通知範圍', c => c.escalate ? '只有逾時未處理' : severities[c.severity][0] + '以上' + (c.system ? '與系統警示' : '')],
-        ['狀態', c => !c.enabled ? '停用' : c.last_error ? [tag(['失敗', 'bad']), h('div', { class: 'dim' }, c.last_error)] : zero(c.last_ok) ? '尚未送出' : [tag(['正常', 'good']), h('div', { class: 'dim' }, when(c.last_ok))], 'wide'],
-        ['已送出', c => c.sent.toLocaleString() + (c.dropped ? `，捨棄 ${c.dropped}` : ''), 'nw'],
+        ['狀態', c => !c.enabled ? '停用' : c.last_error ? [tag(['失敗', 'bad']), h('div', { class: 'dim' }, c.last_error)] : zero(c.last_ok) ? '尚未送出' : [tag(['正常', 'good']), h('div', { class: 'dim' }, when(c.last_ok))]],
+        ['限速', c => [c.gap ? `間隔 ${c.gap} 秒` : '不限間隔', h('div', { class: 'dim' }, c.per_hour ? `每小時最多 ${c.per_hour} 則` : '不限則數')], 'nw'],
+        ['已送出', c => [c.sent.toLocaleString() + ' 則', ...[c.merged && `合併了 ${c.merged.toLocaleString()} 件告警`, c.waiting && `等待中 ${c.waiting.toLocaleString()} 件`, c.dropped && `失敗 ${c.dropped.toLocaleString()} 則`].filter(Boolean).map(t => h('div', { class: 'dim' }, t))], 'nw'],
         ['', c => h('div', { class: 'actions' }, h('button', { class: 'small', onclick: () => run(async () => { await api('notify/test', channel(c)); }, '測試訊息已送出') }, '測試'), h('button', { class: 'small', onclick: () => editChannel(c) }, '編輯'),
           h('button', { class: 'small danger', onclick: () => ask('刪除通道', `刪除「${c.name}」後不會再收到通知。`, '刪除', () => act('notify/delete', { id: c.id }, '已刪除')) }, '刪除'))]], list, '還沒有通知通道，目前只能在這個介面看到案件'),
+      h('div', { class: 'head' }, h('h2', {}, '通知閥值'), h('div', { class: 'actions' }, h('button', { onclick: editLimits }, '修改'))),
+      h('div', { class: 'tiles' }, tile('同類告警', limits.repeat_minutes ? minutes(limits.repeat_minutes) : '不合併', limits.repeat_minutes ? '先送第一則，期滿再送次數摘要' : '每次發生都通知'),
+        tile('中、低等級案件', limits.min_events > 1 ? `滿 ${limits.min_events.toLocaleString()} 件` : '立即通知', '嚴重與高等級一律立即通知'), tile('不受上限的等級', limits.urgent === 2 ? '高以上' : '嚴重', '升級通知也不受上限影響')),
       h('div', { class: 'head' }, h('h2', {}, '處理流程'), h('div', { class: 'actions' }, h('button', { onclick: editFlow }, '修改'))),
       h('div', { class: 'tiles' }, [1, 2, 3, 4].map(n => tile(severities[n][0] + '案件接手期限', flow.ack_minutes[n] ? minutes(flow.ack_minutes[n]) : '不限', flow.ack_minutes[n] ? '逾時會送出升級通知' : '不會送出升級通知')), tile('自動隔離', flow.auto_isolate ? '開啟' : '關閉', '嚴重入侵跡象')),
       h('h2', {}, '忽略規則'), h('p', { class: 'dim' }, '在案件的時間軸按「忽略這類」即可新增。符合的發現不再開案，但仍會留在事件與報表中。'),
       table([['規則', m => m.rule, 'nw'], ['主機', m => m.host || '所有主機'], ['對象', m => m.target || '所有對象', 'wide'], ['原因', m => m.reason, 'wide'], ['建立者', m => `${m.author} ${when(m.created)}`], ['符合次數', m => m.hits.toLocaleString(), 'num'],
-        ['', m => h('button', { class: 'small', onclick: () => act('cases/mutes/delete', { id: m.id }, '已刪除') }, '刪除')]], flow.mutes, '沒有忽略規則')];
+        ['', m => h('button', { class: 'small', onclick: () => act('cases/mutes/delete', { id: m.id }, '已刪除') }, '刪除')]], flow.mutes, '沒有忽略規則'),
+      h('h2', {}, '通知紀錄'), h('p', { class: 'dim' }, `保留最近 1,000 筆，包含被合併或延後的告警${past.length > 100 ? '；這裡列出最新 100 筆' : ''}。`),
+      table([['時間', r => [when(r.time), r.count > 1 && h('div', { class: 'dim' }, '至 ' + when(r.last))], 'nw'], ['嚴重度', r => tag(severities[r.severity] || ['一般', ''])], ['內容', r => [r.case ? h('b', {}, r.title) : r.text, r.case && h('div', { class: 'dim' }, r.case)], 'wide'], ['次數', r => r.count.toLocaleString(), 'num'],
+        ['處理結果', r => Object.keys(r.channels).length ? Object.entries(r.channels).map(([id, s]) => h('div', {}, (names[id] || '已刪除的通道') + '：', tag(delivery[s] || [s, '']))) : '沒有符合的通道']], past.slice(0, 100), '還沒有通知紀錄')];
   }
 
+  /** 把文字轉成 0 以上的整數；格式不對時回傳 null。 */
+  const whole = t => /^\d{1,6}$/.test(t) ? +t : null;
+
   /** 只取出設定欄位，不含狀態。 */
-  const channel = c => Object.fromEntries(['id', 'name', 'kind', 'enabled', 'severity', 'escalate', 'system', 'target', 'server', 'user', 'from', 'proto', 'ca'].map(k => [k, c[k] ?? (k === 'severity' ? 3 : ['enabled', 'escalate', 'system'].includes(k) ? false : '')]));
+  const channel = c => Object.fromEntries(['id', 'name', 'kind', 'enabled', 'severity', 'escalate', 'system', 'target', 'server', 'user', 'from', 'proto', 'ca', 'gap', 'per_hour'].map(k => [k, c[k] ?? (k === 'severity' ? 3 : ['gap', 'per_hour'].includes(k) ? 0 : ['enabled', 'escalate', 'system'].includes(k) ? false : '')]));
 
   /** 編輯通道；密碼留空代表沿用。 */
   function editChannel(c) {
@@ -204,8 +223,11 @@ export function xdrPages(ui) {
       webhook: [['target', '網址', 'text', 'https://example.com/hook'], ['secret', '簽章金鑰（選填，至少 16 字）', 'secret', keep], ['ca', '自訂根憑證（PEM，選填）', 'pem', c.ca && '已設定；留空會改用系統根憑證']],
     }[c.kind];
     edit((c.id ? '編輯 ' : '新增 ') + channels[c.kind], [['name', '名稱', 'text', '例如：資安值班群組'], ...own, ['severity', '案件等級', 'select', [['1', '只有嚴重'], ['2', '高以上'], ['3', '中以上'], ['4', '全部']]],
-      ['escalate', '只接收逾時未處理的升級通知', 'check'], ['system', '也接收系統警示', 'check'], ['enabled', '啟用', 'check']], { ...c, severity: String(c.severity) }, async v => {
-      await api('notify', { ...channel(c), ...v, severity: +v.severity });
+      ['gap', '兩則通知至少間隔幾秒（0 為不限）', 'text'], ['per_hour', '每小時最多幾則（0 為不限）', 'text'],
+      ['escalate', '只接收逾時未處理的升級通知', 'check'], ['system', '也接收系統警示', 'check'], ['enabled', '啟用', 'check']], { ...c, severity: String(c.severity), gap: String(c.gap), per_hour: String(c.per_hour) }, async v => {
+      const [gap, hour] = [whole(v.gap), whole(v.per_hour)];
+      if (gap === null || hour === null) return '間隔與每小時上限必須是 0 以上的整數';
+      await api('notify', { ...channel(c), ...v, severity: +v.severity, gap, per_hour: hour });
     }, true);
   }
 

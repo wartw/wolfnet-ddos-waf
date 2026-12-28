@@ -11,8 +11,9 @@ import (
 
 // sysctls 是閘道模式需要的核心設定；第一組一定要有，第二組只在管理者沒有自訂時套用。
 var (
-	forwarding = [][2]string{{"net/ipv4/ip_forward", "1"}, {"net/ipv6/conf/all/forwarding", "1"}}
-	tuning     = [][2]string{{"net/ipv4/tcp_syncookies", "1"}, {"net/netfilter/nf_conntrack_max", "1048576"},
+	forwarding = [][2]string{{"net/ipv4/ip_forward", "1"}, {"net/ipv6/conf/all/forwarding", "1"},
+		{"net/ipv4/conf/all/src_valid_mark", "1"}} // 多線路的線路標記要納入來源檢查
+	tuning = [][2]string{{"net/ipv4/tcp_syncookies", "1"}, {"net/netfilter/nf_conntrack_max", "1048576"},
 		{"net/ipv4/conf/all/accept_redirects", "0"}, {"net/ipv4/conf/all/send_redirects", "0"}, {"net/ipv6/conf/all/accept_redirects", "0"}}
 )
 
