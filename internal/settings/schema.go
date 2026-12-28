@@ -38,6 +38,8 @@ type Field struct {
 	KeyFile string   `json:"-"`               // Cert 的私鑰位置
 	More    bool     `json:"more,omitempty"`  // 很少需要調整，預設收合
 	Guard   bool     `json:"guard,omitempty"` // 改錯可能讓管理者連不進來，套用後必須確認
+	Lines   bool     `json:"lines,omitempty"` // Secret 的內容有多行
+	Only    string   `json:"only,omitempty"`  // Objects 內只在這些連線方式出現，以逗號分隔
 	Check   string   `json:"-"`               // 上傳內容的檢查方式：ca、bundle 或 sshkey
 }
 
@@ -75,10 +77,10 @@ func join(groups ...[]Field) []Field {
 // 設定檔新增欄位時必須加到這裡，或加到 Hidden 並寫明原因；TestSchemaComplete 會檢查，
 // 避免又出現只能登入主機才能修改的設定。
 var Schema = []Section{
-	{ID: "scrub", Title: "流量清洗", Help: "偵測並封鎖流量異常的來源。", Switch: "scrub.enabled", Fields: []Field{
+	{ID: "scrub", Title: "流量清洗", Help: "偵測並封鎖流量異常的來源。", Fields: []Field{
 		{Key: "scrub.enabled", Label: "啟用流量偵測", Type: Bool, Guard: true},
 		{Key: "scrub.dry_run", Label: "觀察模式：只記錄，不阻擋", Type: Bool, Help: "確認沒有誤判後關閉，防護才會真的生效", Guard: true},
-		{Key: "scrub.mode", Label: "防護範圍", Type: Select, Options: []Option{{"host", "只保護這台主機"}, {"gateway", "閘道：同時保護經過的流量"}}, Help: "NAT、應用程式控制、SSL 解密與 QoS 需要閘道模式", Guard: true},
+		{Key: "scrub.mode", Label: "防護範圍", Type: Select, Options: []Option{{"host", "只保護這台主機"}, {"gateway", "閘道：取代路由器，保護經過的流量"}}, Help: "NAT、應用程式控制、SSL 解密與 QoS 需要閘道模式", Guard: true},
 		{Key: "scrub.allowlist", Label: "永遠不封鎖的來源", Type: Nets, Help: "每行一個。請包含管理用 IP、DNS 伺服器、上游閘道與重要夥伴；攻擊者可能冒用它們的位址誘使系統封鎖", Guard: true},
 		{Key: "scrub.per_source.pps", Label: "單一來源：每秒封包數", Type: Int, Max: 100_000_000, Help: "0 代表不檢查", Guard: true},
 		{Key: "scrub.per_source.syn_per_sec", Label: "單一來源：每秒新連線", Type: Int, Max: 100_000_000, Help: "0 代表不檢查", Guard: true},
@@ -91,7 +93,7 @@ var Schema = []Section{
 		{Key: "scrub.interval", Label: "偵測間隔", Type: Duration, More: true},
 		{Key: "scrub.block.max_entries", Label: "最多封鎖幾筆", Type: Int, Min: 1, Max: 1_000_000, More: true},
 	}},
-	{ID: "firewall", Title: "防火牆與封包留樣", Help: "規則在「防火牆規則」與「轉發與 NAT」編輯，這裡決定是否啟用。", Switch: "firewall.enabled", Fields: []Field{
+	{ID: "firewall", Title: "防火牆與封包留樣", Help: "規則在「防火牆規則」與「轉發與 NAT」編輯，這裡決定是否啟用。", Fields: []Field{
 		{Key: "firewall.enabled", Label: "啟用防火牆、NAT 與規則管理", Type: Bool, Guard: true},
 		{Key: "firewall.wan_ifaces", Label: "對外介面", Type: Ifaces, Help: "都不選時，自動採用連往網際網路的介面與多線路設定的線路；其餘介面視為內部", Guard: true},
 		{Key: "firewall.wan_protect", Label: "拒絕外部主動連入", Type: Bool, Help: "閘道模式適用。只放行防火牆規則、連接埠轉發、永遠不封鎖的來源，以及已啟用功能需要的連接埠", Guard: true},
@@ -148,7 +150,7 @@ var Schema = []Section{
 		{Key: "vuln_scan.targets", Label: "可以掃描的網段", Type: Nets, Help: "每行一個，IPv4 最大 /16"},
 		{Key: "vuln_scan.exclude", Label: "不可掃描的設備", Type: Nets, Help: "每行一個"},
 		{Key: "vuln_scan.rate", Label: "每秒最多建立幾個連線", Type: Int, Min: 10, Max: 5000},
-		{Key: "vuln_scan.snmp_community_file", Label: "SNMP 社群名稱", Type: Secret, Help: "選填，每行一個，用來讀取設備的系統版本"},
+		{Key: "vuln_scan.snmp_community_file", Label: "SNMP 社群名稱", Type: Secret, Lines: true, Help: "選填，每行一個，用來讀取設備的系統版本"},
 		{Key: "vuln_scan.db.url", Label: "漏洞資料：網址", Type: Text, Help: "{name} 會換成年份", More: true},
 		{Key: "vuln_scan.db.backups", Label: "漏洞資料：備用網址", Type: List, More: true},
 	})},
@@ -197,15 +199,15 @@ var Schema = []Section{
 			{Key: "name", Label: "名稱", Type: Text, Help: "小寫英文、數字與連字號"},
 			{Key: "protocol", Label: "連線方式", Type: Select, Options: []Option{{"ssh", "SSH"}, {"rdp", "RDP"}, {"tcp", "只做加密轉送"}}},
 			{Key: "address", Label: "位址與連接埠", Type: Text, Help: "例如 10.0.0.11:22"},
-			{Key: "user", Label: "登入目標的帳號", Type: Text},
-			{Key: "key_file", Check: "sshkey", Label: "登入目標的 SSH 私鑰", Type: Secret, Help: "只用於 SSH，不可有密碼保護"},
-			{Key: "host_key", Label: "目標的 SSH 主機公鑰", Type: Text, Help: "只用於 SSH，防止連到假的主機"},
-			{Key: "cert_fingerprint", Label: "目標的 RDP 憑證指紋", Type: Text, Help: "只用於 RDP，防止連到假的主機"},
-			{Key: "password_file", Label: "登入目標的密碼", Type: Secret, Help: "只用於 RDP；沒有填寫時由使用者自行輸入"},
-			{Key: "domain", Label: "Windows 網域", Type: Text, Help: "只用於 RDP"},
-			{Key: "security", Label: "RDP 安全模式", Type: Select, Options: []Option{{"nla", "NLA（建議）"}, {"tls", "TLS"}}},
-			{Key: "allow_clipboard", Label: "RDP 允許剪貼簿", Type: Bool},
-			{Key: "allow_forward", Label: "允許連接埠轉送", Type: Bool, Help: "轉送的內容不會錄影"},
+			{Key: "user", Label: "登入目標的帳號", Type: Text, Only: "ssh,rdp"},
+			{Key: "key_file", Check: "sshkey", Label: "登入目標的 SSH 私鑰", Type: Secret, Lines: true, Only: "ssh", Help: "不可有密碼保護"},
+			{Key: "host_key", Label: "目標的 SSH 主機公鑰", Type: Text, Only: "ssh", Help: "防止連到假的主機"},
+			{Key: "cert_fingerprint", Label: "目標的 RDP 憑證指紋", Type: Text, Only: "rdp", Help: "防止連到假的主機"},
+			{Key: "password_file", Label: "登入目標的密碼", Type: Secret, Only: "rdp", Help: "沒有填寫時由使用者自行輸入"},
+			{Key: "domain", Label: "Windows 網域", Type: Text, Only: "rdp"},
+			{Key: "security", Label: "RDP 安全模式", Type: Select, Only: "rdp", Options: []Option{{"nla", "NLA（建議）"}, {"tls", "TLS"}}},
+			{Key: "allow_clipboard", Label: "允許剪貼簿", Type: Bool, Only: "rdp"},
+			{Key: "allow_forward", Label: "允許連接埠轉送", Type: Bool, Only: "ssh,rdp", Help: "轉送的內容不會錄影"},
 		}},
 		{Key: "bastion.users", Label: "人員", Type: Objects, Item: []Field{
 			{Key: "name", Label: "帳號", Type: Text, Help: "小寫英文、數字與連字號"},

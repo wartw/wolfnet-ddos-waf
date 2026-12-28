@@ -37,7 +37,7 @@ const (
 // 使用者操作的錯誤。
 var (
 	ErrRunning = errors.New("已經有掃描在進行")
-	ErrTarget  = errors.New("只能掃描設定檔 vuln_scan.targets 登記的網段")
+	ErrTarget  = errors.New("只能掃描「系統設定」中登記的網段")
 )
 
 // Schedule 是定期掃描的設定。

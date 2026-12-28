@@ -47,9 +47,7 @@ func TestXDRRoles(t *testing.T) {
 		if role == "" {
 			return nil
 		}
-		w := httptest.NewRecorder()
-		s.sess.Create(w, config.AdminUser{Name: role, Role: role}, "127.0.0.1")
-		return w.Result().Cookies()[0]
+		return session(s, role)
 	}
 	req := func(ck *http.Cookie, method, path string) int {
 		r := httptest.NewRequest(method, "https://x/api/"+path, bytes.NewReader([]byte("{}")))

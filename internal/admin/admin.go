@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"scrubd/internal/accel"
@@ -95,29 +96,27 @@ type Deps struct {
 
 // Server 是管理介面模組。
 type Server struct {
-	cfg     config.Admin
-	d       Deps
-	cert    tls.Certificate
-	users   map[string]config.AdminUser
-	sess    *httpx.Sessions[config.AdminUser]
-	totp    *authn.TOTPVerifier
-	fails   *authn.Failures   // 各帳號的動態碼錯誤次數
-	gate    *loginguard.Store // 允許的來源與登入失敗封鎖
-	logins  chan struct{}     // 同時處理的登入數，避免密碼雜湊計算被當成攻擊手段
-	verify  chan struct{}
-	started time.Time
-	handler http.Handler
-	Finger  string
+	cfg      config.Admin
+	d        Deps
+	cert     tls.Certificate
+	accounts atomic.Pointer[accounts] // 可在執行中修改
+	sess     *httpx.Sessions[config.AdminUser]
+	totp     *authn.TOTPVerifier
+	fails    *authn.Failures   // 各帳號的動態碼錯誤次數
+	gate     *loginguard.Store // 允許的來源與登入失敗封鎖
+	logins   chan struct{}     // 同時處理的登入數，避免密碼雜湊計算被當成攻擊手段
+	verify   chan struct{}
+	started  time.Time
+	handler  http.Handler
+	Finger   string
 }
 
 // New 建立管理介面。
 func New(cfg config.Admin, dataDir string, d Deps) (*Server, error) {
-	s := &Server{cfg: cfg, d: d, users: map[string]config.AdminUser{}, sess: httpx.NewSessions[config.AdminUser]("scrubd"),
+	s := &Server{cfg: cfg, d: d, sess: httpx.NewSessions[config.AdminUser]("scrubd"),
 		totp: authn.NewTOTPVerifier(), fails: authn.NewFailures(5, 15*time.Minute),
 		logins: make(chan struct{}, 8), verify: make(chan struct{}, 1), started: time.Now()}
-	for _, u := range cfg.Users {
-		s.users[u.Name] = u
-	}
+	s.setUsers(cfg.Users)
 	var err error
 	if s.cert, s.Finger, err = httpx.LoadCert(cfg.TLSCert, cfg.TLSKey, dataDir, "admin", cfg.Listen); err != nil {
 		return nil, err
@@ -259,6 +258,7 @@ func (s *Server) routes() http.Handler {
 
 	s.xdrRoutes(mux)
 	s.dhcpRoutes(view, admin)
+	s.settingsRoutes(view, admin)
 
 	// 弱點清單等於攻擊指南，連檢視都只開放給管理員。
 	admin("GET /api/vulns", s.getVulns)
@@ -278,7 +278,7 @@ func (s *Server) routes() http.Handler {
 func (s *Server) guarded(need int, h handlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		x, loggedIn := s.sess.Get(r, r.Header.Get("X-Background") == "")
-		if !loggedIn {
+		if !loggedIn || !s.valid(x.User) {
 			httpx.WriteError(w, httpx.APIError{Code: http.StatusUnauthorized, Msg: "請先登入"})
 			return
 		}
@@ -327,7 +327,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.APIError{Code: http.StatusTooManyRequests, Msg: "系統忙碌，請稍後再試"})
 		return
 	}
-	u, known := s.users[in.User]
+	u, known := s.accounts.Load().find(in.User)
 	passed := authn.VerifyPassword(u.PasswordHash, in.Password) && known
 	if passed {
 		// 密碼正確但動態碼錯誤，代表密碼可能外洩；依帳號計數，換 IP 也躲不掉。
@@ -366,7 +366,7 @@ func (s *Server) whoami(c call) (any, error) {
 		"backend": s.d.Backend.Name(), "caps": s.d.Backend.Caps(), "dry_run": s.d.Guard.DryRun(),
 		"features": map[string]bool{"scrub": s.d.Engine != nil, "engine": s.d.Modes != nil, "policy": s.d.Policy != nil, "feeds": s.d.Feeds != nil,
 			"web": s.d.Web != nil, "certs": s.d.Certs != nil || s.d.Web != nil, "bastion": s.d.Bastion != nil, "dns": s.d.DNS != nil, "dhcp": s.d.DHCP != nil, "samples": s.d.Samples != nil, "apps": s.d.Apps != nil, "inspect": s.d.Inspect != nil, "geo": s.d.Geo != nil,
-			"cases": s.d.Cases != nil, "edr": s.d.EDR != nil, "notify": s.d.Notify != nil, "analysis": s.d.Analysis != nil, "vulns": s.d.Vulns.Get() != nil, "syslog": s.d.Syslog.Get() != nil, "sdwan": s.d.SDWAN != nil, "qos": s.d.QoS != nil},
+			"cases": s.d.Cases != nil, "edr": s.d.EDR != nil, "notify": s.d.Notify != nil, "analysis": s.d.Analysis != nil, "vulns": s.d.Vulns.Get() != nil, "syslog": s.d.Syslog.Get() != nil, "settings": s.d.Settings != nil, "sdwan": s.d.SDWAN != nil, "qos": s.d.QoS != nil},
 	}, nil
 }
 

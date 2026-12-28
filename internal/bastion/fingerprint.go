@@ -11,6 +11,8 @@ import (
 	"net"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // RDPFingerprint 連上 RDP 主機並取得憑證的 SHA-256 與 SHA-1 指紋。
@@ -45,4 +47,24 @@ func RDPFingerprint(addr string) (s256, s1 string, err error) {
 // colonHex 輸出以冒號分隔的十六進位文字。
 func colonHex(b []byte) string {
 	return strings.ReplaceAll(fmt.Sprintf("% x", b), " ", ":")
+}
+
+// SSHHostKey 讀取 SSH 主機目前出示的公鑰與指紋；不會嘗試登入。
+func SSHHostKey(addr string) (line, finger string, err error) {
+	var got ssh.PublicKey
+	seen := errors.New("已取得公鑰")
+	c, err := net.DialTimeout("tcp", addr, dialTimeout)
+	if err != nil {
+		return "", "", err
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(dialTimeout))
+	_, _, _, err = ssh.NewClientConn(c, addr, &ssh.ClientConfig{User: "scrubd", HostKeyAlgorithms: []string{
+		// 與實際連線時相同，優先使用 Ed25519。
+		ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256},
+		HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error { got = k; return seen }})
+	if got == nil {
+		return "", "", fmt.Errorf("對方不是可用的 SSH 主機：%w", err)
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(got))), ssh.FingerprintSHA256(got), nil
 }
