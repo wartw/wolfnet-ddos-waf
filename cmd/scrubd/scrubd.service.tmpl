@@ -20,6 +20,9 @@ CapabilityBoundingSet=CAP_NET_RAW
 # 獨立一行，較舊的 systemd 不認得時只會略過這一行
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON
 NoNewPrivileges=yes
+# 自動放行連接埠時，舊版 iptables 需要這個鎖定檔才能和其他程式輪流修改規則
+ExecStartPre=-+/usr/bin/touch /run/xtables.lock
+ReadWritePaths=-/run/xtables.lock
 StateDirectory=scrubd
 StateDirectoryMode=0700
 ProtectSystem=strict

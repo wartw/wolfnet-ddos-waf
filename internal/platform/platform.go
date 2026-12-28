@@ -57,6 +57,15 @@ type GeoSource interface {
 // queueWorkers 是每種協定的佇列數。TCP 與 UDP 分開，UDP 洪水不會拖累 TCP 的判定。
 func (o Options) queueWorkers() int { return min(max(runtime.NumCPU()/2, 1), 8) }
 
+// Opening 是一個自動放行的本機連接埠；Ifaces、Src 空白代表不限制，同時填寫時兩者都要符合。
+type Opening struct {
+	Proto  string // tcp 或 udp
+	Port   uint16
+	Dst    netip.Addr // 只監聽單一位址時填寫
+	Ifaces []string
+	Src    []netip.Prefix
+}
+
 // Over 是一個超過上限的來源。
 type Over struct {
 	Source netip.Prefix // IPv4 為 /32，IPv6 為 /64
@@ -156,6 +165,8 @@ type Backend interface {
 	SetResolvers(ctx context.Context, ps []netip.Prefix) error
 	// DNSAttempts 列出最近一小時嘗試繞過強制 DNS 的裝置，由多到少。
 	DNSAttempts(ctx context.Context) ([]DNSAttempt, error)
+	// SetOpenings 取代自動放行的本機連接埠。排在使用者的規則之後、預設動作之前；沒有啟用防火牆時不做任何事。
+	SetOpenings(ctx context.Context, os []Opening) error
 	// Capture 持續接收留樣封包直到 ctx 結束。
 	Capture(ctx context.Context, fn func(Packet)) error
 	// Queue 把尚未判定的連線開頭交給程式處理，直到 ctx 結束。

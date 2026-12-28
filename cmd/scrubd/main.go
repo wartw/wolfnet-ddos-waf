@@ -26,6 +26,7 @@ import (
 
 	"scrubd/internal/audit"
 	"scrubd/internal/authn"
+	"scrubd/internal/autoopen"
 	"scrubd/internal/bastion"
 	"scrubd/internal/config"
 	"scrubd/internal/feed"
@@ -97,6 +98,9 @@ func dispatch(cmd, path string, args []string) error {
 		return runWAN(path)
 	case "service":
 		return control(path, args)
+	case "ports-clear": // 供移除程式使用：服務異常結束時，清除留在主機防火牆的放行
+		autoopen.Clear(context.Background())
+		return nil
 	case "hash-password":
 		return hashPassword()
 	case "totp":

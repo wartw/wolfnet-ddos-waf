@@ -44,6 +44,9 @@ func (*fakeBackend) SetResolvers(context.Context, []netip.Prefix) error { return
 // DNSAttempts 不做任何事。
 func (*fakeBackend) DNSAttempts(context.Context) ([]platform.DNSAttempt, error) { return nil, nil }
 
+// SetOpenings 不做任何事。
+func (*fakeBackend) SetOpenings(context.Context, []platform.Opening) error { return nil }
+
 // SetFeed 不做任何事。
 func (f *fakeBackend) SetFeed(context.Context, []netip.Prefix) error { return nil }
 

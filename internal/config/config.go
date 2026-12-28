@@ -31,6 +31,7 @@ type Config struct {
 	Node      Node      `yaml:"node"`
 	Scrub     Scrub     `yaml:"scrub"`
 	Firewall  Firewall  `yaml:"firewall"`
+	AutoOpen  AutoOpen  `yaml:"auto_open"`
 	Accel     Accel     `yaml:"accel"`
 	Feeds     Feeds     `yaml:"feeds"`
 	Suricata  Suricata  `yaml:"suricata"`
@@ -47,6 +48,11 @@ type Config struct {
 	EDR     EDR     `yaml:"edr"`
 	Bastion Bastion `yaml:"bastion"`
 	Admin   Admin   `yaml:"admin"`
+}
+
+// AutoOpen 決定啟用功能時，是否自動在主機防火牆放行所需的連接埠。
+type AutoOpen struct {
+	Enabled *bool `yaml:"enabled"` // 未填視為 true
 }
 
 // Syslog 是接收其他設備日誌的設定。
@@ -485,6 +491,7 @@ func (c *Config) applyDefaults() {
 	def(&c.DNSFilter.URL, "http://127.0.0.1:3000")
 	def(&c.DNSFilter.Interval, 15*time.Second)
 	def(&c.DNSFilter.DNSPort, 53)
+	def(&c.AutoOpen.Enabled, new(true))
 
 	f := &c.Feeds
 	def(&f.MaxEntries, 100000)

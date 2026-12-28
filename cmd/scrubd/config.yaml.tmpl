@@ -30,6 +30,12 @@ firewall:
   sampling: true       # 保留攻擊封包樣本
   sample_quota_mb: 500
 
+# ── 自動放行連接埠 ──────────────────────────────────
+# 啟用功能時，自動在主機的 firewalld、ufw、iptables 或 nftables 放行它需要的連接埠，停用時收回。
+# 你已替某個連接埠寫過規則時不會更改；DNS 只對內部網路放行，Syslog 只對 syslog.allow 放行。
+auto_open:
+  enabled: true
+
 # ── GPU 加速（NVIDIA、AMD、Intel，用於掃描封包樣本）──────────────
 # auto：實測比 CPU 快才使用；prefer：可用就使用，把 CPU 留給清洗；off：停用
 # 沒有顯示卡或顯示卡出錯時，會自動改用 CPU。

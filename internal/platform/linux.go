@@ -216,6 +216,14 @@ func (n *nftBackend) SetResolvers(ctx context.Context, ps []netip.Prefix) error 
 	return n.load(ctx, nftResolvers(ps))
 }
 
+// SetOpenings 以單一交易取代自動放行的連接埠。
+func (n *nftBackend) SetOpenings(ctx context.Context, os []Opening) error {
+	if !n.opts.Firewall {
+		return nil
+	}
+	return n.load(ctx, nftOpenings(os))
+}
+
 // maxAttempts 是回報嘗試繞過強制 DNS 的裝置數上限。
 const maxAttempts = 50
 

@@ -234,6 +234,7 @@ func nftSetup(o Options) string {
 		// 拒絕回應要限速，否則攻擊者可以偽造來源，利用本機把回應打向第三方。
 		w(" chain fw_reject {\n  counter name c_fw\n  limit rate over 1000/second burst 1000 packets drop")
 		w("  meta l4proto tcp reject with tcp reset\n  reject with icmpx type admin-prohibited\n }")
+		w(" chain auto_in { }")
 		w(" chain fw_in { type filter hook input priority filter; policy accept; }")
 		w(" chain fw_out { type filter hook output priority filter; policy accept; }")
 		if o.Gateway {
@@ -577,6 +578,7 @@ func nftPolicy(p policy.Policy, o Options, old ruleObjs) (string, ruleObjs) {
 		nftForwarded(add, p, gateway)
 		if h == hookIn {
 			nftDNSInput(add, p.DNS, o)
+			add("jump auto_in")
 		}
 		if p.Default == "drop" {
 			add("counter name c_fw drop")
@@ -650,6 +652,23 @@ func nftPolicy(p policy.Policy, o Options, old ruleObjs) (string, ruleObjs) {
 	}
 	nftApps(w, t, p, o)
 	return b.String(), objs
+}
+
+// nftOpenings 產生取代自動放行連接埠的交易內容。獨立一條鏈，更新時不必重建使用者的規則。
+func nftOpenings(os []Opening) string {
+	var b strings.Builder
+	t := "inet " + nftTable
+	fmt.Fprintf(&b, "flush chain %s auto_in\n", t)
+	for _, o := range os {
+		dst := side{}
+		if o.Dst.IsValid() {
+			dst.ps = []netip.Prefix{netip.PrefixFrom(o.Dst, o.Dst.BitLen())}
+		}
+		for _, a := range addrMatches(side{ps: o.Src}, dst, inlineSet) {
+			fmt.Fprintf(&b, "add rule %s auto_in %s%s%s dport %d accept\n", t, ifaceMatch("iifname", o.Ifaces), a, o.Proto, o.Port)
+		}
+	}
+	return b.String()
 }
 
 // nftForwarded 放行由轉發規則產生的流量；排在使用者的規則之後。

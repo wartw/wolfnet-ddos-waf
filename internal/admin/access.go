@@ -174,6 +174,9 @@ func (s *Server) setAccess(c call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s.d.Ports != nil {
+		s.d.Ports.Kick() // 主機防火牆只對名單內的來源放行，名單改變時要跟著更新
+	}
 	return ok, nil
 }
 

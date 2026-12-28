@@ -433,7 +433,7 @@ const ruleActions = { accept: ['放行', 'good'], drop: ['封鎖', 'bad'], rejec
 const directions = [['', '進入本機與轉送'], ['in', '只有進入本機'], ['forward', '只有轉送'], ['out', '本機送出']];
 /** 防火牆（ACL）規則頁。 */
 async function firewall(bg) {
-  const st = await loadPolicy(bg), p = draft.data;
+  const [st, auto] = await Promise.all([loadPolicy(bg), api('ports', undefined, bg)]), p = draft.data;
   p.rules ||= [];
   const geo = await loadGeo(p, bg);
   const names = l => (l || []).map(x => x.name);
@@ -471,7 +471,19 @@ async function firewall(bg) {
       ['服務', r => r.services?.length ? r.services.join('、') : protoText[r.proto] + (r.ports ? ' ' + r.ports : '')], ['來源', r => side(r.src, r.src_groups, r.src_geo, r.if_in, r.src_ports), 'wide'], ['目的', r => side(r.dst, r.dst_groups, r.dst_geo, r.if_out)],
       ['命中', (_, i) => hits(i), 'num'], ['狀態', r => r.enabled ? (r.sample ? '啟用，留樣' : '啟用') : '停用', 'nw'],
       ['', (_, i) => rowButtons(p.rules, i, () => open(i), () => copy(i))]], p.rules, '尚未建立規則'),
-    h('p', { class: 'dim' }, '命中是上次套用規則以來符合的封包數。放行的連線只計算開頭的封包。')];
+    h('p', { class: 'dim' }, '命中是上次套用規則以來符合的封包數。放行的連線只計算開頭的封包。'),
+    ...autoPorts(auto)];
+}
+
+/** 自動放行的連接埠：啟用功能時由系統加入，停用時收回。 */
+function autoPorts(a) {
+  const from = r => [...(r.ifaces?.length ? ['介面 ' + r.ifaces.join('、')] : []), ...(r.src || [])].join('、') || '不限';
+  return [h('h2', {}, '自動放行的連接埠'),
+    h('p', { class: 'dim' }, a.enabled ? '啟用功能時，系統會自動在主機的防火牆放行所需的連接埠，停用時收回。排在你的規則之後；你已替某個連接埠寫過規則時，以你的規則為準。' : '已在設定檔關閉（auto_open.enabled）。啟用功能後，請自行在主機的防火牆放行連接埠。'),
+    ...(a.errors || []).map(e => h('p', { class: 'error' }, e)),
+    ...(a.enabled ? [table([['功能', r => r.name, 'name'], ['連接埠', r => r.proto.toUpperCase() + ' ' + r.port, 'nw'], ['可以連入的來源', from, 'wide'],
+      ['狀態', r => r.kept.length ? '沿用你的設定：' + r.kept.join('、') : '已放行']], a.ports || [], '目前沒有功能需要放行'),
+    h('p', { class: 'dim' }, '同步的防火牆：' + ((a.firewalls || []).join('、') || '沒有偵測到會擋下連入的防火牆'))] : [])];
 }
 
 // 常用服務；只在使用者要求時加入，加入後可自行修改。

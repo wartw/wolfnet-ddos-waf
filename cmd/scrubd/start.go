@@ -18,6 +18,7 @@ import (
 	"scrubd/internal/analysis"
 	"scrubd/internal/appctl"
 	"scrubd/internal/audit"
+	"scrubd/internal/autoopen"
 	"scrubd/internal/bastion"
 	"scrubd/internal/cases"
 	"scrubd/internal/config"
@@ -144,6 +145,13 @@ func start(ctx context.Context, path string) (err error) {
 	if err := addXDR(cfg, &deps, &mods); err != nil {
 		return err
 	}
+	needs := newPortNeeds(cfg, &deps) // 套用防火牆規則時就會用到，內容則在開始執行後才讀取
+	var own func(context.Context, []autoopen.Port) ([]string, error)
+	if cfg.Firewall.Enabled {
+		own = needs.own
+	}
+	deps.Ports = autoopen.New(*cfg.AutoOpen.Enabled, needs.want, own, events)
+	mods = append(mods, deps.Ports)
 	if err := addApps(cfg, &deps, &mods); err != nil {
 		return err
 	}
@@ -177,7 +185,7 @@ func start(ctx context.Context, path string) (err error) {
 		return err
 	}
 	if cfg.Firewall.Enabled {
-		deps.Policy, err = policy.Open(ctx, filepath.Join(dir, "policy.json"), applier{backend, deps.Apps, deps.Inspect, deps.DNS}, func(err error) {
+		deps.Policy, err = policy.Open(ctx, filepath.Join(dir, "policy.json"), applier{backend, deps.Apps, deps.Inspect, deps.DNS, deps.Ports}, func(err error) {
 			if err != nil {
 				events.Add("alert", "policy", "規則復原失敗，請立即檢查：%v", err)
 				return
@@ -240,6 +248,7 @@ func start(ctx context.Context, path string) (err error) {
 		if err != nil {
 			return err
 		}
+		needs.admin = a
 		mods = append(mods, a)
 	}
 	if cfg.Scrub.DryRun {
@@ -370,6 +379,7 @@ type applier struct {
 	apps    *appctl.Engine
 	inspect *tlsinspect.Proxy
 	dns     *dnsfilter.Client
+	ports   *autoopen.Manager
 }
 
 // ApplyPolicy 先編譯所有規則，核心接受之後才一起生效；任何一步失敗都維持原本的規則。
@@ -398,6 +408,7 @@ func (a applier) ApplyPolicy(ctx context.Context, p policy.Policy) error {
 	if a.dns != nil {
 		a.dns.SetForce(p.DNS.Enabled)
 	}
+	a.ports.Kick()
 	return nil
 }
 

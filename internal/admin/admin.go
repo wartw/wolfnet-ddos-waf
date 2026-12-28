@@ -24,6 +24,7 @@ import (
 	"scrubd/internal/appctl"
 	"scrubd/internal/audit"
 	"scrubd/internal/authn"
+	"scrubd/internal/autoopen"
 	"scrubd/internal/bastion"
 	"scrubd/internal/cases"
 	"scrubd/internal/certstore"
@@ -80,6 +81,7 @@ type Deps struct {
 	Notify   *notify.Notifier
 	SDWAN    *sdwan.Manager
 	QoS      *qos.Manager
+	Ports    *autoopen.Manager
 	Gateway  bool
 	Events   *core.Events
 	Log      *audit.Log
@@ -184,6 +186,7 @@ func (s *Server) routes() http.Handler {
 	})
 	view("GET /api/engine", s.getEngine)
 	view("GET /api/policy", s.getPolicy)
+	view("GET /api/ports", s.getPorts)
 	view("GET /api/qos", s.getQoS)
 	view("GET /api/feeds", s.getFeeds)
 	view("GET /api/geo", s.getGeo)

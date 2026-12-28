@@ -596,10 +596,10 @@ link_command() {
 # notes 依主機環境提醒需要自行確認的事項。
 notes() {
   if systemctl is-active --quiet firewalld 2>/dev/null; then
-    warn "firewalld 正在執行。對外服務（例如堡壘機 2222）與轉送流量也要在 firewalld 放行，做法見說明書"
+    info "firewalld 正在執行。啟用的功能會自動放行所需的連接埠；當閘道時，內部網路上網的轉送流量仍要自行放行，做法見說明書"
   fi
   if have ufw && ufw status 2>/dev/null | grep -q '^Status: active'; then
-    warn "ufw 正在執行。對外服務與轉送流量也要在 ufw 放行，做法見說明書"
+    info "ufw 正在執行。啟用的功能會自動放行所需的連接埠；當閘道時，內部網路上網的轉送流量仍要自行放行，做法見說明書"
   fi
   if ! timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -q yes; then
     warn "系統時間尚未完成校時。誤差超過 30 秒時，動態碼會無法登入"
@@ -624,6 +624,8 @@ do_check() {
 # do_uninstall 移除程式與服務，保留設定與記錄。
 do_uninstall() {
   systemctl stop scrubd scrubd-wan 2>/dev/null || true
+  # 服務正常停止時已經收回放行；這裡處理異常結束的殘留。舊版沒有這個指令，失敗可以忽略。
+  if [[ -x $BIN ]]; then "$BIN" ports-clear 2>/dev/null || true; fi
   if [[ -f $UNIT && -x $BIN ]]; then "$BIN" service uninstall >/dev/null; fi
   remove_gpu
   rm -f -- "$UNIT" "$WAN_UNIT" "$WAN_SYSCTL" "$BIN" "$AGENTS"/scrubd-agent-*

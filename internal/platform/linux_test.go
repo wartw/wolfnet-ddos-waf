@@ -319,3 +319,28 @@ func FuzzParseQueue(f *testing.F) {
 	f.Add(msg)
 	f.Fuzz(func(_ *testing.T, b []byte) { parseQueue(b, func(queued) error { return nil }) })
 }
+
+// TestKernelOpenings 確認自動放行的規則核心能接受，且重新套用防火牆規則後仍然保留。
+func TestKernelOpenings(t *testing.T) {
+	b := needRoot(t)
+	ctx := context.Background()
+	defer b.Close()
+	if err := b.Setup(ctx, Options{Firewall: true}); err != nil {
+		t.Fatal(err)
+	}
+	os := []Opening{{Proto: "tcp", Port: 443}, {Proto: "udp", Port: 53, Ifaces: []string{"lan0"}}, {Proto: "udp", Port: 514, Src: []netip.Prefix{pfx("10.0.0.9/32"), pfx("fd00::/8")}},
+		{Proto: "tcp", Port: 22, Dst: netip.MustParseAddr("192.0.2.1"), Src: []netip.Prefix{pfx("fd00::/8")}}} // 位址版本不同，不可能符合
+	if err := b.SetOpenings(ctx, os); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ApplyPolicy(ctx, policy.Policy{Default: "drop"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := b.run(ctx, "", "list", "chain", "inet", nftTable, "auto_in")
+	if err != nil || strings.Count(string(out), " accept") != 4 || strings.Contains(string(out), "dport 22 ") {
+		t.Fatalf("%s %v", out, err)
+	}
+	if err := b.SetOpenings(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+}
