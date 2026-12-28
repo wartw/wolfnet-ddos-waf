@@ -44,6 +44,15 @@ type Forward struct {
 type Want struct {
 	Ports    []Port
 	Forwards []Forward
+	Inside   []Inside
+	Outside  []string // 對外介面；只有 firewalld 需要知道
+}
+
+// Inside 是閘道後面的內部網路；從這裡送出、需要轉送的連線一律放行，實際的管制由本系統自己的規則負責。
+// 從外部主動連入的連線不在此列，仍由各防火牆與本系統擋下。
+type Inside struct {
+	Iface string
+	Src   []netip.Prefix // 內外共用同一個介面時，用來源網段區分；空白代表不限制
 }
 
 // kept 代表使用者已有自己的規則，本系統沒有更改。
@@ -230,6 +239,20 @@ func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.status
+}
+
+// insideAtoms 展開內部網路的條件，選出指定的 IP 版本。
+func insideAtoms(in []Inside, v6 bool) []atom {
+	var out []atom
+	for _, x := range in {
+		if len(x.Src) == 0 {
+			out = append(out, atom{iface: x.Iface})
+		}
+		for _, s := range family(x.Src, v6) {
+			out = append(out, atom{iface: x.Iface, src: s})
+		}
+	}
+	return out
 }
 
 // atom 是展開後的單一放行條件。空白字串代表不限制。

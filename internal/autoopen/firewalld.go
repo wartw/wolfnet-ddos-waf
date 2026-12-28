@@ -13,7 +13,11 @@ import (
 )
 
 // firewalld 透過 D-Bus 加入暫時規則（rich rule）。暫時規則不寫入設定檔，firewalld 重新載入後會消失，由定期核對補回。
-type firewalld struct{ conn *dbus.Conn }
+type firewalld struct {
+	conn   *dbus.Conn
+	opened map[string]bool   // 由本系統開啟「同區域轉送」的區域；使用者原本就開啟的不在內，停止時也不會關閉
+	bound  map[string]string // 由本系統明確指定區域的介面 → 區域
+}
 
 const (
 	fwdName = "org.fedoraproject.FirewallD1"
@@ -113,7 +117,115 @@ func (d *firewalld) sync(ctx context.Context, w Want) (kept, bool, error) {
 			}
 		}
 	}
+	errs = append(errs, d.forward(call, zones, systemIfaces(), w.Inside, w.Outside)...)
 	return k, true, errors.Join(errs...)
+}
+
+// forward 讓內部網路可以經由同一個區域的介面上網。firewalld 1.0 以前預設不允許同區域的介面互相轉送。
+// 同區域轉送只對明確指定區域的介面有效，因此由預設區域代管的介面要先指定到同一個區域，管制內容不變。
+// 內外介面分屬不同區域時，代表使用者自己規劃過，不介入。
+func (d *firewalld) forward(call func(out any, method string, args ...any) error, zones map[string]zoneInfo, system []string, in []Inside, outside []string) []error {
+	var errs []error
+	want := forwardZones(zones, system, in)
+	set := func(zone string, on bool) error {
+		return call(nil, fwdZone+".setZoneSettings2", zone, map[string]dbus.Variant{"forward": dbus.MakeVariant(on)})
+	}
+	for z := range d.opened {
+		if slices.Contains(want, z) {
+			continue
+		}
+		if err := set(z, false); err != nil && !strings.Contains(err.Error(), "INVALID_ZONE") {
+			errs = append(errs, fmt.Errorf("區域 %s 的轉送沒有收回：%w", z, err))
+			continue
+		}
+		delete(d.opened, z)
+	}
+	join := map[string]string{}
+	for name, z := range zones {
+		for _, i := range zoneIfaces(zones, system)[name] {
+			used := slices.Contains(outside, i) || slices.ContainsFunc(in, func(x Inside) bool { return x.Iface == i })
+			if z.fallback && used && slices.Contains(want, name) && (!slices.Contains(z.ifaces, i) || d.bound[i] == name) {
+				join[i] = name
+			}
+		}
+	}
+	for i, z := range d.bound {
+		if join[i] == z {
+			continue
+		}
+		if err := call(nil, fwdZone+".removeInterface", z, i); err != nil && !strings.Contains(err.Error(), "UNKNOWN_INTERFACE") && !strings.Contains(err.Error(), "ZONE_CONFLICT") {
+			errs = append(errs, fmt.Errorf("介面 %s 沒有從區域 %s 收回：%w", i, z, err))
+			continue
+		}
+		delete(d.bound, i)
+	}
+	for i, z := range join {
+		if slices.Contains(zones[z].ifaces, i) {
+			continue
+		}
+		if err := call(nil, fwdZone+".addInterface", z, i); err != nil {
+			errs = append(errs, fmt.Errorf("介面 %s 無法加入區域 %s：%w", i, z, err))
+			continue
+		}
+		if d.bound == nil {
+			d.bound = map[string]string{}
+		}
+		d.bound[i] = z
+	}
+	for _, z := range want {
+		var now map[string]dbus.Variant
+		if err := call(&now, fwdZone+".getZoneSettings2", z); err != nil {
+			errs = append(errs, fmt.Errorf("區域 %s 無法允許內部網路上網（需要 firewalld 0.9 以上）：%w", z, err))
+			continue
+		}
+		if on, _ := now["forward"].Value().(bool); on {
+			continue
+		}
+		if err := set(z, true); err != nil {
+			errs = append(errs, fmt.Errorf("區域 %s 無法允許內部網路上網：%w", z, err))
+			continue
+		}
+		if d.opened == nil {
+			d.opened = map[string]bool{}
+		}
+		d.opened[z] = true
+	}
+	return errs
+}
+
+// forwardZones 找出含有內部介面的區域。
+func forwardZones(zones map[string]zoneInfo, system []string, in []Inside) []string {
+	var out []string
+	for name, ifs := range zoneIfaces(zones, system) {
+		if slices.ContainsFunc(in, func(x Inside) bool { return slices.Contains(ifs, x.Iface) }) {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// zoneIfaces 列出每個區域實際處理的介面；沒有指定區域的介面由預設區域處理。
+func zoneIfaces(zones map[string]zoneInfo, system []string) map[string][]string {
+	assigned := map[string]bool{}
+	for _, z := range zones {
+		for _, i := range z.ifaces {
+			assigned[i] = true
+		}
+	}
+	out := map[string][]string{}
+	for name, z := range zones {
+		in := slices.Clone(z.ifaces)
+		if z.fallback {
+			for _, i := range system {
+				if !assigned[i] {
+					in = append(in, i)
+				}
+			}
+		}
+		out[name] = in
+	}
+	return out
 }
 
 // normal 忽略欄位順序，不同版本的 firewalld 回傳的寫法才能互相比對。
@@ -162,12 +274,7 @@ func systemIfaces() []string {
 
 // zoneRules 算出每個區域需要的規則。
 func zoneRules(ports []Port, zones map[string]zoneInfo, system, user []string, k kept) map[string][]string {
-	assigned := map[string]bool{}
-	for _, z := range zones {
-		for _, i := range z.ifaces {
-			assigned[i] = true
-		}
-	}
+	handles := zoneIfaces(zones, system)
 	out := map[string][]string{}
 	for _, p := range ports {
 		if slices.ContainsFunc(user, func(u string) bool {
@@ -178,14 +285,7 @@ func zoneRules(ports []Port, zones map[string]zoneInfo, system, user []string, k
 			continue
 		}
 		for name, z := range zones {
-			in := slices.Clone(z.ifaces)
-			if z.fallback {
-				for _, i := range system {
-					if !assigned[i] {
-						in = append(in, i)
-					}
-				}
-			}
+			in := handles[name]
 			q := p
 			q.Ifaces = nil // rich rule 不能指定介面，由區域決定
 			if len(p.Ifaces) > 0 {

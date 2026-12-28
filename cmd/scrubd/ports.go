@@ -107,6 +107,12 @@ func (n *portNeeds) want() autoopen.Want {
 	if !n.deps.Gateway {
 		return w
 	}
+	wans := slices.DeleteFunc(n.wanIfaces(), func(n string) bool { return n == "" })
+	slices.Sort(wans)
+	w.Outside = slices.Compact(wans)
+	if cfg.Firewall.Enabled && cfg.Firewall.WANProtect { // firewalld 的同區域轉送不分方向，要由本系統擋下外部連入
+		w.Inside = insideOf(w.Outside, interfaces())
+	}
 	for _, r := range p.NAT {
 		if !r.Enabled {
 			continue
@@ -122,6 +128,28 @@ func (n *portNeeds) want() autoopen.Want {
 		}
 	}
 	return w
+}
+
+// insideOf 找出閘道後面的內部網路；找不到對外介面時不放行任何轉送。
+func insideOf(wans []string, ifs []iface) []autoopen.Inside {
+	if len(wans) == 0 {
+		return nil
+	}
+	var out, near []autoopen.Inside
+	for _, i := range ifs {
+		switch {
+		case slices.Contains(wans, i.name):
+			if src := private(i.nets); len(src) > 0 {
+				near = append(near, autoopen.Inside{Iface: i.name, Src: src})
+			}
+		case !containerNet(i.name) && slices.ContainsFunc(i.nets, notLinkLocal):
+			out = append(out, autoopen.Inside{Iface: i.name})
+		}
+	}
+	if len(out) == 0 { // 只有一張網卡時，內部裝置與上游在同一個介面
+		return near
+	}
+	return out
 }
 
 // own 更新本系統自己的防火牆，並回傳沿用使用者規則的連接埠。

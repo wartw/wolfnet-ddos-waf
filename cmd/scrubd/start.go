@@ -675,6 +675,9 @@ func addQoS(cfg *config.Config, deps *admin.Deps, mods *[]core.Module) {
 func addNetguard(cfg *config.Config, allow []netip.Prefix, deps *admin.Deps, mods *[]core.Module) {
 	lines := func() []netguard.Line {
 		var out []netguard.Line
+		for _, n := range cfg.Firewall.WANIfaces { // 管理者指定的對外介面不一定有預設路由；排在前面，讓多線路的標記優先
+			out = append(out, netguard.Line{Iface: n})
+		}
 		for _, l := range deps.SDWAN.Lines() {
 			if l.Enabled {
 				out = append(out, netguard.Line{Iface: l.Iface, Mark: sdwan.LineMark(l.ID)})

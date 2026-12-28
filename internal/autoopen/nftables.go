@@ -86,7 +86,7 @@ func (n nftables) sync(ctx context.Context, w Want) (kept, bool, error) {
 		st := parseChain(text)
 		blocks := c.Policy == "drop" || st.tail != ""
 		var rules []string
-		if blocks && len(w.Ports)+len(w.Forwards) > 0 {
+		if blocks && len(w.Ports)+len(w.Forwards)+len(w.Inside) > 0 {
 			active = true
 			if c.Hook == "input" {
 				// 規則可能寫在同一張表的其他鏈，所以要看整張表；-t 不列出名單內容，避免資料過大。
@@ -97,7 +97,7 @@ func (n nftables) sync(ctx context.Context, w Want) (kept, bool, error) {
 				}
 				rules = nftPorts(w.Ports, c.Family, table, k)
 			} else {
-				rules = nftForwards(w.Forwards, c.Family)
+				rules = append(nftForwards(w.Forwards, c.Family), nftInside(w.Inside, c.Family)...)
 			}
 		}
 		if script := st.script(c, rules); script != "" {
@@ -254,6 +254,26 @@ func nftForwards(fs []Forward, family string) []string {
 		}
 		out = append(out, fmt.Sprintf("ct status dnat %s daddr %s %s dport %s accept", f, x.Target, x.Proto, ports),
 			fmt.Sprintf("ct status dnat %s saddr %s %s sport %s accept", f, x.Target, x.Proto, ports))
+	}
+	return out
+}
+
+// nftInside 產生內部網路對外連線的放行規則，以及這些連線的回程。
+func nftInside(in []Inside, family string) []string {
+	var out []string
+	for _, f := range nftFamilies(family) {
+		for _, a := range insideAtoms(in, f == "ip6") {
+			s := fmt.Sprintf("iifname %q ", a.iface)
+			if a.src != "" {
+				s += f + " saddr " + a.src + " "
+			}
+			if s += "accept"; !slices.Contains(out, s) {
+				out = append(out, s)
+			}
+		}
+	}
+	if len(out) > 0 {
+		out = append(out, "ct state established,related accept")
 	}
 	return out
 }

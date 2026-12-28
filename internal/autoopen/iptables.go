@@ -83,7 +83,7 @@ func (t *iptables) sync(ctx context.Context, w Want) (kept, bool, error) {
 	}
 	rs := parseSave(out)
 	k := kept{}
-	in, fwd := t.inRules(w.Ports, rs, k), t.fwdRules(w.Forwards)
+	in, fwd := t.inRules(w.Ports, rs, k), append(t.fwdRules(w.Forwards), t.insideRules(w.Inside)...)
 	activeIn, err1 := t.place(ctx, rs, "INPUT", chainIn, "ufw-before-input", in)
 	activeFwd, err2 := t.place(ctx, rs, "FORWARD", chainFwd, "ufw-before-forward", fwd)
 	return k, activeIn || activeFwd, errors.Join(err1, err2)
@@ -213,6 +213,22 @@ func (t *iptables) fwdRules(fs []Forward) []string {
 				out = append(out, r)
 			}
 		}
+	}
+	return out
+}
+
+// insideRules 產生內部網路對外連線的放行規則，以及這些連線的回程。
+func (t *iptables) insideRules(in []Inside) []string {
+	var out []string
+	for _, a := range insideAtoms(in, t.fam == "ip6") {
+		s := ""
+		if a.src != "" {
+			s = "-s " + a.src + " "
+		}
+		out = append(out, s+"-i "+a.iface+" -j ACCEPT")
+	}
+	if len(out) > 0 {
+		out = append(out, "-m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT")
 	}
 	return out
 }
