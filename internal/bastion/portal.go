@@ -95,7 +95,7 @@ func (p *Portal) Run(ctx context.Context) error {
 func (p *Portal) guarded(h func(http.ResponseWriter, *http.Request, httpx.Session[*user]) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		x, ok := p.sess.Get(r, true)
-		if !ok {
+		if !ok || !p.s.current(x.User) { // 帳號被移除或修改後，原本的登入狀態失效
 			httpx.WriteError(w, httpx.APIError{Code: http.StatusUnauthorized, Msg: "請先登入"})
 			return
 		}
@@ -124,7 +124,7 @@ func (p *Portal) login(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.APIError{Code: http.StatusTooManyRequests, Msg: "系統忙碌，請稍後再試"})
 		return
 	}
-	u := s.users[in.User]
+	u := s.dir.Load().users[in.User]
 	hash := ""
 	if u != nil {
 		hash = u.password
@@ -163,7 +163,7 @@ func (p *Portal) me(w http.ResponseWriter, _ *http.Request, x httpx.Session[*use
 	}
 	list := []item{}
 	for _, n := range p.s.permitted(x.User) {
-		if t := p.s.targets[n]; t.Protocol == "rdp" {
+		if t := p.s.dir.Load().targets[n]; t != nil && t.Protocol == "rdp" {
 			list = append(list, item{n, t.PasswordFile == "", t.AllowClipboard})
 		}
 	}

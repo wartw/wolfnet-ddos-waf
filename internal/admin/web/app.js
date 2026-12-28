@@ -5,8 +5,10 @@ import { $, h, client, loginForm } from '/shared/ui.js';
 import { accessPage } from './access.js';
 import { dhcpPages } from './dhcp.js';
 import { logPages } from './logs.js';
+import { netguardPage } from './netguard.js';
 import { qosPage } from './qos.js';
 import { wanPages } from './sdwan.js';
+import { settingsPages } from './settings.js';
 import { vulnPages } from './vuln.js';
 import { scanPanel } from './scan.js';
 import { xdrPages } from './xdr.js';
@@ -14,6 +16,7 @@ import { xdrPages } from './xdr.js';
 let me = null;          // 目前登入者與啟用的功能
 let timer = null;       // 自動更新計時器
 let countdown = null;   // 規則確認倒數計時器
+let paused = false;     // 重新啟動服務期間停止自動更新
 let draft = null;       // 編輯中、尚未套用的防火牆與轉發規則
 let unit = 'bps', range = 15; // 趨勢圖的單位與分鐘數
 
@@ -433,7 +436,7 @@ const ruleActions = { accept: ['放行', 'good'], drop: ['封鎖', 'bad'], rejec
 const directions = [['', '進入本機與轉送'], ['in', '只有進入本機'], ['forward', '只有轉送'], ['out', '本機送出']];
 /** 防火牆（ACL）規則頁。 */
 async function firewall(bg) {
-  const st = await loadPolicy(bg), p = draft.data;
+  const [st, auto] = await Promise.all([loadPolicy(bg), api('ports', undefined, bg)]), p = draft.data;
   p.rules ||= [];
   const geo = await loadGeo(p, bg);
   const names = l => (l || []).map(x => x.name);
@@ -471,7 +474,19 @@ async function firewall(bg) {
       ['服務', r => r.services?.length ? r.services.join('、') : protoText[r.proto] + (r.ports ? ' ' + r.ports : '')], ['來源', r => side(r.src, r.src_groups, r.src_geo, r.if_in, r.src_ports), 'wide'], ['目的', r => side(r.dst, r.dst_groups, r.dst_geo, r.if_out)],
       ['命中', (_, i) => hits(i), 'num'], ['狀態', r => r.enabled ? (r.sample ? '啟用，留樣' : '啟用') : '停用', 'nw'],
       ['', (_, i) => rowButtons(p.rules, i, () => open(i), () => copy(i))]], p.rules, '尚未建立規則'),
-    h('p', { class: 'dim' }, '命中是上次套用規則以來符合的封包數。放行的連線只計算開頭的封包。')];
+    h('p', { class: 'dim' }, '命中是上次套用規則以來符合的封包數。放行的連線只計算開頭的封包。'),
+    ...autoPorts(auto)];
+}
+
+/** 自動放行的連接埠：啟用功能時由系統加入，停用時收回。 */
+function autoPorts(a) {
+  const from = r => [...(r.ifaces?.length ? ['介面 ' + r.ifaces.join('、')] : []), ...(r.src || [])].join('、') || '不限';
+  return [h('h2', {}, '自動放行的連接埠'),
+    h('p', { class: 'dim' }, a.enabled ? '啟用功能時，系統會自動在主機的防火牆放行所需的連接埠，停用時收回。排在你的規則之後；你已替某個連接埠寫過規則時，以你的規則為準。' : '已在「系統設定」關閉。啟用功能後，請自行在主機的防火牆放行連接埠。'),
+    ...(a.errors || []).map(e => h('p', { class: 'error' }, e)),
+    ...(a.enabled ? [table([['功能', r => r.name, 'name'], ['連接埠', r => r.proto.toUpperCase() + ' ' + r.port, 'nw'], ['可以連入的來源', from, 'wide'],
+      ['狀態', r => r.kept.length ? '沿用你的設定：' + r.kept.join('、') : '已放行']], a.ports || [], '目前沒有功能需要放行'),
+    h('p', { class: 'dim' }, '同步的防火牆：' + ((a.firewalls || []).join('、') || '沒有偵測到會擋下連入的防火牆'))] : [])];
 }
 
 // 常用服務；只在使用者要求時加入，加入後可自行修改。
@@ -667,7 +682,7 @@ async function webPage(bg) {
   /** 列出某個網域可以選用的憑證；上傳的憑證只列出涵蓋這個網域的。 */
   const choices = host => [...(c.acme ? [['acme:', 'ACME 自動申請：預設'], ...c.profiles.map(p => ['acme:' + p.id, 'ACME 自動申請：' + p.name])] : []),
     ...c.files.filter(f => !host || covers(f, host)).map(f => ['file:' + f.id, `上傳的憑證：${f.name}（${day(f.not_after)} 到期）`]),
-    ['', d.info.static ? '設定檔的憑證' : '不使用憑證']];
+    ['', d.info.static ? '共用憑證' : '不使用憑證']];
   /** 開啟網站編輯視窗；沒有指定編號時為新增。 */
   const open = i => {
     const s = i == null ? { enabled: true, mode: 'detect', paranoia: 1, force_https: true, hosts: [], certs: {} } : sites[i];
@@ -714,7 +729,7 @@ async function webPage(bg) {
       const f = c.files.find(f => f.id === ref.id);
       return f ? [tag(fileState(f)), ' 上傳：' + f.name] : [tag(['憑證無法讀取', 'bad'])];
     }
-    return [d.info.static ? '設定檔的憑證' : d.info.tls ? tag(['沒有憑證', 'bad']) : '沒有使用 HTTPS'];
+    return [d.info.static ? '共用憑證' : d.info.tls ? tag(['沒有憑證', 'bad']) : '沒有使用 HTTPS'];
   };
   const ex = sites.flatMap((s, i) => (s.exceptions || []).map((e, n) => ({ s, i, e, n })));
   return [head('網站與 WAF', `服務位址 ${d.info.listen}。修改後立即生效，不會中斷進行中的連線。`, isAdmin() && h('button', { class: 'primary', onclick: () => open() }, '新增網站')),
@@ -795,16 +810,16 @@ async function certsPage(bg) {
         ['', x => isAdmin() && h('div', { class: 'actions' }, h('button', { class: 'small', onclick: () => upload(x) }, '更換'), del('certs/files/delete', x, '憑證與私鑰會永久刪除，無法復原。'))]], d.files, '尚未上傳憑證'),
       d.files.some(x => !x.trusted) && h('p', { class: 'dim' }, '「系統無法驗證」通常代表缺少中繼憑證；若是內部憑證機構或自簽憑證，則屬正常，但訪客的裝置必須信任它。')] : []),
     h('h2', {}, '自動申請的憑證（ACME）'),
-    ...(d.acme ? [d.staging && h('div', { class: 'note' }, '預設設定目前使用測試環境，憑證不受瀏覽器信任。確認流程正常後，請把設定檔的 acme.staging 改為 false。'),
+    ...(d.acme ? [d.staging && h('div', { class: 'note' }, '預設設定目前使用測試環境，憑證不受瀏覽器信任。確認流程正常後，請到「系統設定」的自動憑證關閉測試環境。'),
       h('p', { class: 'dim' }, '大約用掉三分之二的有效期時自動更換；憑證機構要求提前更換時也會自動處理。'),
       table([['網域', x => x.host, 'wide'], ['用途', x => x.users.join('、')], ['ACME 設定', x => x.profile || '預設'], ['狀態', x => tag(certStates[x.state]), 'nw'], ['核發機構', x => x.issuer], ['到期', x => day(x.not_after), 'nw'], ['預定更換', x => day(x.renew_at), 'nw'],
         ['說明', x => x.error && h('div', {}, x.error, x.next_try && h('div', { class: 'dim' }, '下次重試 ' + when(x.next_try))), 'wide'],
         ['', x => isAdmin() && h('button', { class: 'small', disabled: x.state === 'busy', onclick: () => run(async () => { await api('certs/retry', { host: x.host }); await render(); }, '已開始申請') }, x.state === 'valid' ? '立即更新' : '立即重試')]], d.certs, '尚未有網址使用自動憑證'),
-      h('div', { class: 'head' }, h('div', {}, h('h2', {}, 'ACME 設定'), h('p', { class: 'dim' }, '可以建立多份，讓不同網址使用不同的憑證機構或帳號。「預設」來自設定檔的 acme 區段。')), h('div', { class: 'actions' }, isAdmin() && h('button', { onclick: () => profile() }, '新增 ACME 設定'))),
+      h('div', { class: 'head' }, h('div', {}, h('h2', {}, 'ACME 設定'), h('p', { class: 'dim' }, '可以建立多份，讓不同網址使用不同的憑證機構或帳號。「預設」在「系統設定」的自動憑證修改。')), h('div', { class: 'actions' }, isAdmin() && h('button', { onclick: () => profile() }, '新增 ACME 設定'))),
       table([['名稱', x => x.name, 'name'], ['憑證機構', x => caName(x.url)], ['聯絡信箱', x => x.email], ['EAB', x => x.eab_kid ? '已設定' : '沒有'], ['金鑰', x => x.key_type === 'rsa2048' ? 'RSA 2048' : 'ECDSA'], ['備用', x => x.backup ? '預設的憑證機構' : '沒有'], ['使用中的網址', x => users('acme', x.id) || '沒有', 'wide'],
         ['', x => isAdmin() && h('div', { class: 'actions' }, h('button', { class: 'small', onclick: () => profile(x) }, '編輯'), del('certs/profiles/delete', x, '刪除後需要重新填寫才能使用。'))]], d.profiles, '目前只有預設設定'),
-      !d.backup && !d.staging && h('p', { class: 'dim' }, '預設設定只有一個憑證機構。要加上備用機構，請在設定檔的 acme.cas 填寫，做法見 README。')]
-      : [h('div', { class: 'note' }, '自動憑證沒有啟用。要使用時，請在設定檔的 acme 區段設定 enabled: true 與 agree_tos: true，再重新啟動服務。上傳的憑證不受影響。')])];
+      !d.backup && !d.staging && h('p', { class: 'dim' }, '預設設定只有一個憑證機構。要加上備用機構，請到「系統設定」的自動憑證加入憑證機構。')]
+      : [h('div', { class: 'note' }, h('span', {}, '自動憑證沒有啟用。要使用時，請到', h('a', { href: '#settings/acme' }, '系統設定'), '開啟。上傳的憑證不受影響。'))])];
 }
 
 const feedKinds = { dns: '加密 DNS 名單', ip: 'IP 名單', cve: 'CVE 清單', rules: '過濾規則', apps: '應用特徵', geo: '國家與 ASN' };
@@ -819,7 +834,7 @@ async function feeds(bg) {
     h('p', { class: 'dim' }, '有過濾規則只能降低風險，仍應儘快更新產品。'),
     table([['CVE', c => h('a', { href: 'https://nvd.nist.gov/vuln/detail/' + c.cveID, target: '_blank', rel: 'noreferrer noopener' }, c.cveID), 'nw'], ['產品', c => c.vendorProject + ' ' + c.product], ['說明', c => c.vulnerabilityName, 'wide'],
       ['收錄日', c => c.dateAdded, 'nw'], ['勒索軟體使用', c => c.knownRansomwareCampaignUse === 'Known' ? '已知' : '未知', 'nw'],
-      ['過濾規則', c => c.rules?.length ? '自訂規則 ' + c.rules.join('、') : c.crs ? 'OWASP CRS' : h('span', { class: 'tag bad' }, '尚無')]], d.cves, '沒有符合的漏洞；請確認設定檔已填寫使用中的產品')];
+      ['過濾規則', c => c.rules?.length ? '自訂規則 ' + c.rules.join('、') : c.crs ? 'OWASP CRS' : h('span', { class: 'tag bad' }, '尚無')]], d.cves, '沒有符合的漏洞；請確認「系統設定」的動態名單已填寫使用中的產品')];
 }
 
 /** 攻擊封包樣本頁。 */
@@ -986,9 +1001,11 @@ const events = async bg => [head('事件', '保留最近 500 則，完整內容�
 
 const actions = { 'service.start': '服務啟動', 'service.stop': '服務停止', 'admin.login': '登入管理介面', 'admin.block': '要求封鎖', 'access.set': '修改登入限制', 'access.ban': '封鎖登入來源', 'access.unban': '解除登入封鎖', 'block.add': '加入封鎖', 'block.remove': '解除封鎖',
   'engine.try': '切換清洗引擎', 'engine.confirm': '確認清洗引擎', 'engine.revert': '復原清洗引擎', 'engine.expired': '逾時復原清洗引擎', 'qos.set': '修改 QoS 設定', 'policy.try': '套用規則', 'policy.confirm': '確認規則', 'policy.revert': '復原規則', 'policy.expired': '逾時復原規則', 'sdwan.try': '套用多線路設定', 'sdwan.confirm': '確認多線路設定', 'sdwan.revert': '復原多線路設定', 'sdwan.expired': '逾時復原多線路設定', 'feeds.refresh': '更新名單', 'bastion.login': '登入堡壘機',
-  'session.open.ssh': '開始 SSH 連線', 'session.open.rdp': '開始 RDP 連線', 'session.open.forward': '開始轉送', 'dns.pause': '暫停 DNS 過濾', 'dns.resume': '恢復 DNS 過濾', 'dns.block': '封鎖網域', 'dns.unblock': '解除封鎖網域', 'dhcp.save': '修改 DHCP 設定', 'dhcp.held': 'DHCP 設定有風險，等待確認（尚未套用）', 'dhcp.force': '確認風險並套用 DHCP 設定', 'dhcp.lease.delete': '刪除 DHCP 租約', 'session.close': '連線結束', 'session.kill': '強制中斷', 'recording.download': '調閱操作記錄', 'sample.download': '下載封包樣本', 'report.create': '產生報表', 'report.download': '下載報表', 'web.sites': '修改網站設定', 'cert.retry': '要求申請憑證', 'cert.upload': '上傳憑證', 'cert.delete': '刪除憑證', 'acme.save': '修改 ACME 設定', 'acme.delete': '刪除 ACME 設定', 'case.update': '更新案件', 'case.settings': '修改案件流程', 'case.mute': '新增忽略規則', 'case.unmute': '刪除忽略規則', 'host.isolate': '隔離主機', 'host.release': '解除隔離', 'host.kill': '結束主機程序', 'host.token': '產生註冊碼', 'host.remove': '移除主機', 'host.settings': '修改主機偵測設定', 'notify.save': '修改通知通道', 'notify.delete': '刪除通知通道', 'notify.test': '測試通知', 'vuln.scan': '開始弱點掃描', 'vuln.cancel': '中止弱點掃描', 'vuln.schedule': '修改弱點掃描排程', 'vuln.accept': '變更弱點接受狀態', 'vuln.forget': '移除設備紀錄', 'vuln.refresh': '更新漏洞資料', 'vuln.export': '匯出弱點清單', 'audit.damaged': '稽核檔損壞' };
-Object.assign(actions, { 'sample.scan': '掃描封包樣本', 'accel.test': '測試 GPU' });
-mods.accel = 'GPU 加速';
+  'session.open.ssh': '開始 SSH 連線', 'session.open.rdp': '開始 RDP 連線', 'session.open.forward': '開始轉送', 'dns.pause': '暫停 DNS 過濾', 'dns.resume': '恢復 DNS 過濾', 'dns.block': '封鎖網域', 'dns.unblock': '解除封鎖網域', 'dhcp.save': '修改 DHCP 設定', 'dhcp.held': 'DHCP 設定有風險，等待確認（尚未套用）', 'dhcp.force': '確認風險並套用 DHCP 設定', 'dhcp.lease.delete': '刪除 DHCP 租約', 'session.close': '連線結束', 'session.kill': '強制中斷', 'recording.download': '調閱操作記錄', 'sample.download': '下載封包樣本', 'report.create': '產生報表', 'report.download': '下載報表', 'web.sites': '修改網站設定', 'cert.retry': '要求申請憑證', 'cert.upload': '上傳憑證', 'cert.delete': '刪除憑證', 'acme.save': '修改 ACME 設定', 'acme.delete': '刪除 ACME 設定', 'case.update': '更新案件', 'case.settings': '修改案件流程', 'case.mute': '新增忽略規則', 'case.unmute': '刪除忽略規則', 'host.isolate': '隔離主機', 'host.release': '解除隔離', 'host.kill': '結束主機程序', 'host.token': '產生註冊碼', 'host.remove': '移除主機', 'host.settings': '修改主機偵測設定', 'notify.save': '修改通知通道', 'notify.delete': '刪除通知通道', 'notify.limits': '修改通知閥值', 'notify.test': '測試通知', 'vuln.scan': '開始弱點掃描', 'vuln.cancel': '中止弱點掃描', 'vuln.schedule': '修改弱點掃描排程', 'vuln.accept': '變更弱點接受狀態', 'vuln.forget': '移除設備紀錄', 'vuln.refresh': '更新漏洞資料', 'vuln.export': '匯出弱點清單', 'audit.damaged': '稽核檔損壞' };
+Object.assign(actions, { 'settings.apply': '修改系統設定', 'settings.confirm': '確認系統設定', 'settings.revert': '換回系統設定', 'settings.expired': '自動換回系統設定', 'settings.dismiss': '關閉設定提醒', 'settings.peer': '讀取目標主機的公鑰或指紋', 'user.add': '新增管理帳號', 'user.update': '修改管理帳號', 'user.delete': '刪除管理帳號', 'user.password': '修改自己的密碼', 'sample.scan': '掃描封包樣本', 'accel.test': '測試 GPU' });
+mods.settings = '系統設定'; mods.accel = 'GPU 加速';
+mods.netguard = '網路防護';
+actions['netguard.set'] = '修改網路防護設定';
 /** 把動作代碼轉成中文。 */
 const actionText = a => a.endsWith('.failed') ? (actions[a.slice(0, -7)] || a) + '（失敗）' : actions[a] || a;
 /** 稽核頁。 */
@@ -1006,16 +1023,17 @@ const logs = logPages({ api, run, render, table, head, tile, tag, when, short, p
 const xdr = xdrPages({ api, run, render, table, head, tile, tag, when, isAdmin, originOf, kinds, edit, toast, me: () => me });
 const vulns = vulnPages({ api, run, render, table, head, tile, tag, when, ask, viewer, edit });
 const wan = wanPages({ api, run, render, table, head, tag, when, isAdmin, edit, showPending, rowButtons, loadApps, appName, me: () => me });
+const conf = settingsPages({ api, run, render, table, head, tag, edit, ask, toast, showLogin, hold: on => { paused = on; clearTimeout(timer); }, refresh: async () => { me = await api('session'); await render(); }, me: () => me });
 const groups = [['監控', [['overview', '流量總覽', overview], ['analysis', '日誌分析', logs.analysisPage, 'analysis'], ['reports', '報表', logs.reportsPage, 'analysis'], ['events', '事件', events]]],
   ['事件應變', [['cases', '事件案件', xdr.casesPage, 'cases', 'duty'], ['hosts', '主機', xdr.hostsPage, 'edr', 'duty'], ['notify', '告警通知', xdr.notifyPage, 'notify', true]]],
   ['對外網路', [['sdwan', '多線路（SD-WAN）', wan.wanPage, 'sdwan'], ['qos', 'QoS 頻寬分配', qosPage({ api, run, render, table, head, tile, isAdmin }), 'qos']]],
-  ['防禦', [['engine', '清洗引擎', enginePage, 'engine'], ['blocks', '封鎖與可疑來源', blocks], ['firewall', '防火牆規則（ACL）', firewall, 'policy'], ['geo', '國家與 ASN', geoPage, 'geo'], ['objects', '位址群組與服務', objects, 'policy'], ['nat', '轉發與 NAT', nat, 'policy'], ['apps', '應用程式控制', appsPage, 'apps'], ['app-flows', '連線辨識紀錄', appFlows, 'apps', true], ['inspect', 'SSL 解密檢查', inspectPage, 'inspect'], ['feeds', '動態名單與 CVE', feeds, 'feeds'], ['samples', '攻擊封包樣本', samples, 'samples', true]]],
+  ['防禦', [['engine', '清洗引擎', enginePage, 'engine'], ['netguard', 'DoS 與網路防護', netguardPage({ api, run, render, table, head, tile, tag, short, isAdmin, edit }), 'netguard'], ['blocks', '封鎖與可疑來源', blocks], ['firewall', '防火牆規則（ACL）', firewall, 'policy'], ['geo', '國家與 ASN', geoPage, 'geo'], ['objects', '位址群組與服務', objects, 'policy'], ['nat', '轉發與 NAT', nat, 'policy'], ['apps', '應用程式控制', appsPage, 'apps'], ['app-flows', '連線辨識紀錄', appFlows, 'apps', true], ['inspect', 'SSL 解密檢查', inspectPage, 'inspect'], ['feeds', '動態名單與 CVE', feeds, 'feeds'], ['samples', '攻擊封包樣本', samples, 'samples', true]]],
   ['網站防護', [['web', '網站與 WAF', webPage, 'web'], ['web-attacks', '攻擊紀錄', webAttacks, 'web', true], ['certs', 'HTTPS 憑證', certsPage, 'certs']]],
   ['弱點掃描', [['vuln', '弱點', vulns.findingsPage, 'vulns', true], ['vuln-hosts', '設備', vulns.hostsPage, 'vulns', true], ['vuln-scan', '掃描與排程', vulns.scanPage, 'vulns', true]]],
   ['內部網路', [['dhcp', 'DHCP', dhcpPage, 'dhcp'], ['dns', 'DNS 過濾', dns, 'dns'], ['dns-queries', '查詢紀錄', dnsQueries, 'dns', true]]],
   ['堡壘機', [['bastion', '連線與目標', bastion, 'bastion'], ['recordings', '操作記錄', recordings, 'bastion', true]]],
   ['紀錄', [['syslog', 'Syslog', logs.syslogPage, 'syslog'], ['audit', '稽核', auditPage]]],
-  ['系統', [['access', '登入限制', accessPage({ api, run, render, table, head, tile, when, originOf, me: () => me }), '', true]]]];
+  ['系統', [['settings', '系統設定', conf.settingsPage, 'settings', true], ['users', '管理帳號', conf.usersPage, 'settings', true], ['access', '登入限制', accessPage({ api, run, render, table, head, tile, when, originOf, me: () => me }), '', true]]]];
 
 /** 列出目前使用者看得到的頁面。 */
 const visible = () => groups.map(([g, ps]) => [g, ps.filter(p => (!p[3] || me.features[p[3]]) && (!p[4] || isAdmin() || (p[4] === 'duty' && me.role === 'analyst')))]).filter(g => g[1].length);
@@ -1023,11 +1041,12 @@ const visible = () => groups.map(([g, ps]) => [g, ps.filter(p => (!p[3] || me.fe
 let seq = 0;
 /** 依網址重新繪製目前頁面。較晚發出的請求會取代較早的結果。 */
 async function render(bg) {
-  if (!me) return;
+  if (!me || paused) return;
   const mine = ++seq, pages = visible().flatMap(g => g[1]);
-  const cur = pages.find(p => p[0] === location.hash.slice(1)) || pages[0];
+  const cur = pages.find(p => p[0] === location.hash.slice(1).split('/')[0]) || pages[0];
   $('nav').replaceChildren(...visible().flatMap(([g, ps]) => [h('h3', {}, g), ...ps.map(p => h('a', { href: '#' + p[0], 'aria-current': p === cur ? 'page' : null }, p[1]))]));
   clearTimeout(timer);
+  if (isAdmin() && me.features.settings) api('settings/state', undefined, true).then(st => { if (me) conf.banner($('notice'), st); }, () => {});
   try {
     const out = await cur[2](bg);
     if (mine !== seq || !me) return;
@@ -1040,11 +1059,11 @@ async function render(bg) {
 }
 
 /** 使用者正在輸入、選取文字或編輯規則時，不要用自動更新打斷。 */
-const busy = () => document.querySelector('dialog') || draft?.dirty || wan.dirty() || /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName) || String(getSelection()) !== '';
+const busy = () => document.querySelector('dialog') || draft?.dirty || wan.dirty() || conf.dirty() || /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName) || String(getSelection()) !== '';
 
 /** 顯示登入畫面並清除畫面上的資料。 */
 function showLogin() {
-  me = null; draft = null; catalog = null; geoData = null; logs.reset(); wan.reset();
+  me = null; draft = null; catalog = null; geoData = null; logs.reset(); wan.reset(); conf.reset(); paused = false; $('notice').replaceChildren();
   clearTimeout(timer); clearInterval(countdown);
   document.querySelectorAll('dialog').forEach(d => d.remove());
   $('page').replaceChildren(); $('banner').replaceChildren();
@@ -1063,5 +1082,6 @@ async function start() {
 
 loginForm(api, start);
 $('logout').addEventListener('click', () => run(async () => { await api('logout', {}); showLogin(); }));
+$('passwd').addEventListener('click', conf.ownPassword);
 addEventListener('hashchange', () => { $('banner').replaceChildren(); clearInterval(countdown); logs.reset(); render(); });
 start();

@@ -272,7 +272,7 @@ func TestStore(t *testing.T) {
 func TestRouting(t *testing.T) {
 	n, _ := New(t.TempDir(), "n", core.NewEvents(10))
 	mk := func(id string, c Channel) *worker {
-		w := &worker{ch: c, queue: make(chan Message, 5), cancel: func() {}}
+		w := &worker{ch: c, box: newBox(), cancel: func() {}}
 		n.workers[id] = w
 		return w
 	}
@@ -283,14 +283,10 @@ func TestRouting(t *testing.T) {
 		n.OnEvent(core.Event{Time: time.Now(), Level: "alert", Module: "engine", Text: "x"})
 	}
 	n.OnEvent(core.Event{Time: time.Now(), Level: "alert", Module: "edr", Text: "y"})
-	if len(all.queue) != 3 || len(high.queue) != 1 || len(boss.queue) != 1 {
-		t.Fatal(len(all.queue), len(high.queue), len(boss.queue))
-	}
-	for range 10 { // 塞滿時捨棄，不可卡住
-		n.Send(Message{Severity: 1, Case: "C1"})
-	}
-	if high.status.Dropped == 0 {
-		t.Fatal("沒有計算捨棄數")
+	n.OnEvent(core.Event{Time: time.Now(), Level: "warn", Module: "netguard", Text: "已擋下 UDP 洪水：5000 個封包，主要來源 192.0.2.1"})
+	n.OnEvent(core.Event{Time: time.Now(), Level: "warn", Module: "netguard", Text: "已擋下 UDP 洪水：9000 個封包，主要來源 2001:db8::7"})
+	if a, b, c := all.box.waiting(), high.box.waiting(), boss.box.waiting(); a != 4 || b != 1 || c != 1 {
+		t.Fatal(a, b, c)
 	}
 }
 

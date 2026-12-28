@@ -234,6 +234,7 @@ func nftSetup(o Options) string {
 		// 拒絕回應要限速，否則攻擊者可以偽造來源，利用本機把回應打向第三方。
 		w(" chain fw_reject {\n  counter name c_fw\n  limit rate over 1000/second burst 1000 packets drop")
 		w("  meta l4proto tcp reject with tcp reset\n  reject with icmpx type admin-prohibited\n }")
+		w(" chain auto_in { }")
 		w(" chain fw_in { type filter hook input priority filter; policy accept; }")
 		w(" chain fw_out { type filter hook output priority filter; policy accept; }")
 		if o.Gateway {
@@ -249,6 +250,8 @@ func nftSetup(o Options) string {
 					o.InspectPort, markIs("ct", markInspect, 0))
 			}
 			nftDNSSetup(w)
+			w(" chain edge { }")
+			w(" chain edge_nat { }")
 			w(" chain nat_pre { type nat hook prerouting priority dstnat; policy accept; }")
 			w(" chain nat_post { type nat hook postrouting priority srcnat; policy accept; }")
 		}
@@ -577,6 +580,10 @@ func nftPolicy(p policy.Policy, o Options, old ruleObjs) (string, ruleObjs) {
 		nftForwarded(add, p, gateway)
 		if h == hookIn {
 			nftDNSInput(add, p.DNS, o)
+			add("jump auto_in")
+		}
+		if gateway {
+			add("jump edge")
 		}
 		if p.Default == "drop" {
 			add("counter name c_fw drop")
@@ -639,6 +646,7 @@ func nftPolicy(p policy.Policy, o Options, old ruleObjs) (string, ruleObjs) {
 			w("add rule %s nat_post %s%s", t, coneOutbound(n, ports), snat)
 		}
 	}
+	w("add rule %s nat_post jump edge_nat", t) // 使用者的轉發規則優先
 	// 排在轉發規則之後、SSL 解密之前：要封鎖的連線若先被解密代理接手，就不會經過轉送的檢查。
 	nftDNS(w, t, p.DNS, o)
 	if p.Inspect.Enabled {
@@ -650,6 +658,61 @@ func nftPolicy(p policy.Policy, o Options, old ruleObjs) (string, ruleObjs) {
 	}
 	nftApps(w, t, p, o)
 	return b.String(), objs
+}
+
+// nftOpenings 產生取代自動放行連接埠的交易內容。獨立一條鏈，更新時不必重建使用者的規則。
+func nftOpenings(os []Opening) string {
+	var b strings.Builder
+	t := "inet " + nftTable
+	fmt.Fprintf(&b, "flush chain %s auto_in\n", t)
+	for _, o := range os {
+		dst := side{}
+		if o.Dst.IsValid() {
+			dst.ps = []netip.Prefix{netip.PrefixFrom(o.Dst, o.Dst.BitLen())}
+		}
+		for _, a := range addrMatches(side{ps: o.Src}, dst, inlineSet) {
+			fmt.Fprintf(&b, "add rule %s auto_in %s%s%s dport %d accept\n", t, ifaceMatch("iifname", o.Ifaces), a, o.Proto, o.Port)
+		}
+	}
+	return b.String()
+}
+
+// insideNets 是會使用共用上網的內部位址；公開位址不轉換，直接以原本的位址連出。
+const insideNets = "10.0.0.0/8, 100.64.0.0/10, 172.16.0.0/12, 192.168.0.0/16"
+
+// nftEdge 產生取代對外介面處理方式的交易內容。執行到這裡的都是新連線，而且沒有符合任何允許的規則。
+func nftEdge(e Edge) string {
+	var b strings.Builder
+	w := func(f string, a ...any) { fmt.Fprintf(&b, f+"\n", a...) }
+	t := "inet " + nftTable
+	w("flush chain %s edge\nflush chain %s edge_nat", t, t)
+	if e.Drop && len(e.WANs) > 0 {
+		from := ifaceMatch("iifname", e.WANs)
+		for i, ps := range [][]string{joinFamily(e.Near, false), joinFamily(e.Near, true)} {
+			if len(ps) > 0 {
+				w("add rule %s edge %s%s saddr { %s } return", t, from, families[i].proto, strings.Join(ps, ", "))
+			}
+		}
+		// DHCPv6 的回覆與 IPv6 群組管理是線路運作的必要條件，來源一定是同一段線路上的設備。
+		w("add rule %s edge %sip6 saddr fe80::/10 udp dport 546 return", t, from)
+		w("add rule %s edge %sicmpv6 type { mld-listener-query, mld-listener-report, mld2-listener-report } return", t, from)
+		w("add rule %s edge %scounter name c_fw drop", t, from)
+	}
+	if len(e.Share) > 0 {
+		w("add rule %s edge_nat %sip saddr { %s } fib saddr type != local masquerade", t, ifaceMatch("oifname", e.Share), insideNets)
+	}
+	return b.String()
+}
+
+// joinFamily 選出指定 IP 版本的網段。
+func joinFamily(ps []netip.Prefix, v6 bool) []string {
+	var out []string
+	for _, p := range policy.MergePrefixes(ps) {
+		if p.Addr().Is6() == v6 {
+			out = append(out, p.String())
+		}
+	}
+	return out
 }
 
 // nftForwarded 放行由轉發規則產生的流量；排在使用者的規則之後。

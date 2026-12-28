@@ -210,8 +210,14 @@ for s in re.split(r"[\s,]+", allow):
         except ValueError:
             fail(f"管理來源不是正確的 IP 或網段：{s}", f"Invalid admin source: {s}")
         if n.prefixlen == 0:
-            fail("管理來源不可填所有網路；不限制時請留空", "Leave admin sources empty instead of allowing everything")
+            fail("管理來源不可填所有網路，請填管理電腦的 IP 或網段", "Enter the addresses of your admin computers, not everything")
         sources.append({"prefix": str(n), "note": "安裝時設定"})
+# 閘道會拒絕外部主動連入，指定的管理來源要另外放行。
+with open("/run/scrubd-allowlist", "w") as f:
+    f.write(", ".join(f'"{s["prefix"]}"' for s in sources))
+if lan_nic == "-" and addr and not sources and iface.ip.is_global:
+    fail("外網是公開 IP，也沒有設定內網，請填寫管理來源，\n也就是你管理電腦的公開 IP，否則安裝後無法連線。",
+         "Enter the public IP of your admin computer under Admin from;\notherwise you cannot reach this host after installation.")
 cards = {nic: cfg}
 if lan_nic != "-":
     if not lan:
@@ -269,8 +275,8 @@ pick_network() {
         "$(t 管理來源 'Admin from')" 4 2 "$ALLOW" 4 18 45 400)
       if [[ $LAN_NIC != - ]]; then form+=("$(t '內網 IP/遮罩' 'LAN IP/prefix')" 5 2 "$LAN" 5 18 45 60); fi
       out=$(ui --title "$(t '3/4 網路設定' '3/4 Network')" --ok-label "$(t 下一步 Next)" --cancel-label "$(t 返回 Back)" \
-        --form "$(t "外網 $NIC，內網 ${LAN_NIC/#-/未設定}。外網 IP 留空代表自動取得（DHCP）。\nDNS 與管理來源可填多個，以逗號分隔。管理來源是可以開啟管理介面的\nIP 或網段；留空時，有內網就只允許內網，沒有內網則不限制。" \
-          "WAN $NIC, LAN $LAN_NIC. Leave the WAN IP empty for DHCP.\nSeparate multiple entries with commas. Admin from: addresses allowed\nto open the web console; empty = LAN only, or any without a LAN.")" 17 76 5 "${form[@]}") || break
+        --form "$(t "外網 $NIC，內網 ${LAN_NIC/#-/未設定}。外網 IP 留空代表自動取得（DHCP）。\nDNS 與管理來源可填多個，以逗號分隔。管理來源是可以開啟管理介面的\nIP 或網段；留空時只允許內網；沒有內網時，只允許同一個私有網段。" \
+          "WAN $NIC, LAN $LAN_NIC. Leave the WAN IP empty for DHCP.\nSeparate multiple entries with commas. Admin from: addresses allowed\nto open the web console; empty = LAN only, or the local private subnet.")" 17 76 5 "${form[@]}") || break
       { read -r ADDR; read -r GATEWAY; read -r DNS; read -r ALLOW; read -r LAN; } <<<"$out"
       if NETPLAN=$(check_net "$NIC" "$ADDR" "$GATEWAY" "$DNS" "$ALLOW" "$LAN_NIC" "$LAN" 2>/run/scrubd-net.err); then return 0; fi
       alert "$(</run/scrubd-net.err)"
@@ -315,7 +321,7 @@ $(t 儲存方式 Storage): $LAYOUT
 $(t 外網 WAN): $net
 $(t 內網 LAN): ${LAN_NIC/#-/$(t 未設定 none)}  $LAN
 DNS: ${DNS:-$(t 自動取得 automatic)}
-$(t 管理來源 'Admin from'): ${ALLOW:-$(if [[ $LAN_NIC == - ]]; then t 不限制 any; else t 只允許內網 "LAN only"; fi)}
+$(t 管理來源 'Admin from'): ${ALLOW:-$(if [[ $LAN_NIC == - ]]; then t 只允許同一個私有網段 "local private subnet"; else t 只允許內網 "LAN only"; fi)}
 $(t 主機名稱 'Host name'): $HOST"
   # dialog 會把一般換行併成同一段，要改成 \n。
   ui --title "$(t 確認安裝 'Confirm')" --colors --defaultno --yes-label "$(t 開始清除並安裝 'Erase and install')" --no-label "$(t 返回 Back)" \
@@ -472,6 +478,10 @@ configure_target() {
   # 建立管理介面的設定。密碼從標準輸入傳入，不會出現在程序清單；輸出含動態碼密鑰，不寫入記錄。
   printf '%s\n' "$PASSWORD" | in_target sh -c 'exec /usr/lib/scrubd/dist/scrubd-linux-* init -password-stdin -admin-listen :9443' |
     (umask 077; grep -o 'otpauth://.*' >/run/scrubd-totp)
+  # 記下外網網路卡與可以從外部連入的管理來源；網路卡名稱與網段都已檢查過，沒有特殊字元。
+  sed -i -e "s|^  wan_ifaces: \[\]|  wan_ifaces: [\"$NIC\"]|" -e "s|^  allowlist: \[\]|  allowlist: [$(</run/scrubd-allowlist)]|" "$T/etc/scrubd/scrubd.yaml"
+  grep -qF "wan_ifaces: [\"$NIC\"]" "$T/etc/scrubd/scrubd.yaml"
+  grep -qF "allowlist: [$(</run/scrubd-allowlist)]" "$T/etc/scrubd/scrubd.yaml"
   if [[ -s /run/scrubd-access.json ]]; then
     install -d -m 700 "$T/var/lib/scrubd"
     install -m 600 /run/scrubd-access.json "$T/var/lib/scrubd/admin-access.json"

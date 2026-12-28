@@ -65,10 +65,20 @@ func ask(s *Server, ck *http.Cookie, src, method, path, body string, hdr ...stri
 	return w.Code, w.Body.String()
 }
 
-// session 直接建立一個登入狀態。
+// session 直接建立指定角色的登入狀態；帳號名稱與角色相同，不存在時先加入。
 func session(s *Server, role string) *http.Cookie {
+	u, known := s.accounts.Load().find(role)
+	if !known {
+		u = config.AdminUser{Name: role, Role: role}
+		s.setUsers(append(s.accounts.Load().list, u))
+	}
+	return login(s, u)
+}
+
+// login 直接建立一個登入狀態。
+func login(s *Server, u config.AdminUser) *http.Cookie {
 	w := httptest.NewRecorder()
-	s.sess.Create(w, config.AdminUser{Name: role, Role: role}, "203.0.113.9")
+	s.sess.Create(w, u, "203.0.113.9")
 	return w.Result().Cookies()[0]
 }
 

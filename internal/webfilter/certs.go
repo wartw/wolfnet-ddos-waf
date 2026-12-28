@@ -32,7 +32,7 @@ func (f *Filter) checkCerts(sites []Site) error {
 		for h, ref := range s.Certs {
 			if ref.Source == SourceACME {
 				if f.certs == nil {
-					return errors.New("請先在設定檔啟用 acme，才能自動申請憑證")
+					return errors.New("請先到「系統設定」啟用自動憑證，才能自動申請")
 				}
 				if !f.certs.HasProfile(ref.ID) {
 					return fmt.Errorf("%s 選擇的 ACME 設定不存在，請重新選擇", h)

@@ -146,9 +146,9 @@ export function logPages(ui) {
     const mode = !d.score ? '只用於分析與報表，不會自動封鎖。' : d.trust_udp ? '辨識出的攻擊會用於自動封鎖。' : '經由 TCP 或 TLS 送來的攻擊紀錄會用於自動封鎖；UDP 的來源可以偽造，只用於分析與報表。';
     const out = [head('Syslog', `監聽 ${d.listen.join('、')}。${mode}`), h('div', { class: 'tiles' }, tile('收到', num(d.received), '本次啟動以來'), tile('設備', num(d.senders.length), ''),
       tile('拒絕', num(d.refused), '不在允許清單'), tile('捨棄', num(d.dropped), '來不及處理'))];
-    if (d.fingerprint) out.push(h('p', { class: 'dim' }, `TLS 憑證指紋 ${d.fingerprint}`));
+    if (d.fingerprint) out.push(h('p', { class: 'dim' }, h('a', { href: '/api/syslog/server.crt', download: 'scrubd-syslog.crt' }, '下載 TLS 憑證'), `，安裝到送出日誌的設備。指紋 ${d.fingerprint}`));
     out.push(h('h2', {}, '送出日誌的設備'), table([['名稱', s => s.name, 'wide'], ['位址', s => s.from, 'nw'], ['傳輸', s => s.proto.toUpperCase(), 'nw'], ['筆數', s => num(s.count), 'num'], ['資安事件', s => num(s.hits), 'num'], ['最後收到', s => when(s.last), 'nw']],
-      d.senders, '還沒有收到任何日誌。請確認設備的設定，以及它的位址有列在 syslog.allow。'));
+      d.senders, '還沒有收到任何日誌。請確認設備的設定，以及它的位址有列在「系統設定」的 Syslog 接收。'));
     if (!isAdmin()) return out;
     out.push(h('h2', {}, '搜尋日誌'), h('form', { class: 'panel form', onsubmit: e => {
       e.preventDefault();

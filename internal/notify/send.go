@@ -56,6 +56,12 @@ func (c *Channel) validate() error {
 	if c.Severity < 1 || c.Severity > 4 {
 		return errors.New("通知等級不正確")
 	}
+	if c.Gap < 0 || c.Gap > 3600 {
+		return errors.New("最短間隔必須為 0 到 3600 秒")
+	}
+	if c.PerHour < 0 || c.PerHour > 3600 {
+		return errors.New("每小時上限必須為 0 到 3600 則")
+	}
 	if c.CA != "" {
 		if _, err := roots(c.CA); err != nil {
 			return err

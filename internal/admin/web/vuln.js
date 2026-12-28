@@ -87,7 +87,7 @@ export function vulnPages(ui) {
   async function scanPage(bg) {
     const d = await api('vulns', undefined, bg), s = d.schedule;
     const plan = s.every === 'off' ? '目前沒有定期掃描。' : `${{ daily: '每天', weekly: '每' + weekdays[s.weekday].replace('星期', '週'), monthly: `每月 ${s.day} 日` }[s.every]} ${String(s.hour).padStart(2, '0')}:00 ${s.full ? '完整' : '快速'}掃描，下一次 ${when(d.next)}。`;
-    return [head('掃描與排程', '只能掃描設定檔 vuln_scan.targets 登記的網段。'), ...notes(d),
+    return [head('掃描與排程', '只能掃描「系統設定」中登記的網段。'), ...notes(d),
       h('form', { class: 'panel form', onsubmit: e => {
         e.preventDefault();
         const f = new FormData(e.target), one = f.get('one').trim();

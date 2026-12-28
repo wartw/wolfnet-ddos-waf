@@ -12,6 +12,7 @@
 | github.com/ebitengine/purego（只用於 scrubd-gpu） | v0.11.3 | Apache-2.0 |
 | github.com/goccy/go-json | v0.10.5 | MIT |
 | github.com/goccy/go-yaml | v1.19.2 | MIT |
+| github.com/godbus/dbus/v5 | v5.2.4 | BSD |
 | github.com/gotnospirit/makeplural | v0.0.0-20180622080156-a5f48d94d976 | BSD |
 | github.com/gotnospirit/messageformat | v0.0.0-20221001023931-dfe49f1eb092 | BSD |
 | github.com/insomniacslk/dhcp | v0.0.0-20261014062924-c6bb46ad3f3a | BSD |
@@ -45,6 +46,7 @@
 | golang.org/x/text | v0.45.0 | BSD |
 | google.golang.org/protobuf | v1.36.11 | BSD |
 | rsc.io/binaryregexp | v0.2.0 | BSD |
+| rsc.io/qr | v0.2.0 | BSD |
 | Noto Sans TC（PDF 報告的字型，已移除排版特性） | google/fonts 2026-12 | OFL-1.1 |
 | guacamole-common-js | 1.6.0 | Apache-2.0 |
 | github.com/v2fly/domain-list-community（應用特徵資料） | 2026-12 節錄 | MIT |

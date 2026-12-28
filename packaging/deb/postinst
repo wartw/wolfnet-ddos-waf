@@ -10,5 +10,8 @@ if systemd-detect-virt --quiet --chroot || [ ! -d /run/systemd/system ]; then
   exit 0
 fi
 
+# 預設為清洗閘道；SCRUBD_MODE=host 代表只保護本機，只在全新安裝時有效。
+if [ "${SCRUBD_MODE:-}" = host ]; then set -- --host; else set --; fi
+
 # 不接鍵盤輸入，避免無人值守的更新停在提問。
-/usr/lib/scrubd/install.sh --packaged --no-deps-update </dev/null
+/usr/lib/scrubd/install.sh --packaged --no-deps-update "$@" </dev/null

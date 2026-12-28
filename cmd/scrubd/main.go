@@ -27,11 +27,13 @@ import (
 
 	"scrubd/internal/audit"
 	"scrubd/internal/authn"
+	"scrubd/internal/autoopen"
 	"scrubd/internal/bastion"
 	"scrubd/internal/config"
 	"scrubd/internal/feed"
 	"scrubd/internal/platform"
 	"scrubd/internal/policy"
+	"scrubd/internal/settings"
 )
 
 // version 在編譯時由 -ldflags 填入。
@@ -74,7 +76,11 @@ func main() {
 	path := fs.String("config", config.DefaultPath, "設定檔位置")
 	fs.BoolVar(&initOpts.passwordStdin, "password-stdin", false, "init：從標準輸入讀取管理員密碼，不自動產生")
 	fs.StringVar(&initOpts.adminListen, "admin-listen", initOpts.adminListen, "init：管理介面的監聽位址")
-	fs.Parse(os.Args[2:])
+	opts := os.Args[2:]
+	if os.Args[1] == "kernel-setup" && len(opts) > 0 && opts[0] == "run" {
+		opts = opts[1:] // 服務範本只能整串帶入主程式的參數，略過其中的指令名稱
+	}
+	fs.Parse(opts)
 	if err := dispatch(os.Args[1], *path, fs.Args()); err != nil {
 		fmt.Fprintln(os.Stderr, "錯誤：", err)
 		os.Exit(1)
@@ -106,6 +112,11 @@ func dispatch(cmd, path string, args []string) error {
 		return runWAN(path)
 	case "service":
 		return control(path, args)
+	case "kernel-setup": // 由系統服務在啟動前以完整權限執行
+		return prepareKernel(path, "/proc/sys/", customSysctl)
+	case "ports-clear": // 供移除程式使用：服務異常結束時，清除留在主機防火牆的放行
+		autoopen.Clear(context.Background())
+		return nil
 	case "hash-password":
 		return hashPassword()
 	case "totp":
@@ -195,7 +206,8 @@ func initConfig(path string) error {
 		return err
 	}
 	fmt.Printf("已建立 %s\n\n以下資料只會顯示這一次，請立即保存：\n  帳號：admin\n  密碼：%s\n  驗證器匯入：%s\n\n"+
-		"目前為觀察模式，不會阻擋任何流量。啟動前請先在 allowlist 填入你的管理 IP。\n",
+		"流量清洗目前為觀察模式，只記錄不封鎖；登入管理介面後，到「系統設定」關閉。\n"+
+		"閘道模式會拒絕外部主動連入，請先把你的管理 IP 填入 allowlist，否則無法從外部登入這台主機。\n",
 		path, shown, authn.TOTPURI("scrubd", "admin", secret))
 	return nil
 }
@@ -311,7 +323,11 @@ func (p *program) Start(service.Service) error {
 	go func() {
 		defer close(p.done)
 		if err := start(ctx, p.path); err != nil && ctx.Err() == nil {
-			slog.Error("服務異常結束", "err", err)
+			if errors.Is(err, settings.ErrRestart) {
+				slog.Info("重新啟動服務以套用設定", "reason", err)
+			} else {
+				slog.Error("服務異常結束", "err", err)
+			}
 			os.Exit(1) // 交由服務管理員重新啟動
 		}
 	}()
@@ -380,5 +396,16 @@ func run(path string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return start(ctx, path)
+	err := start(ctx, path)
+	if !errors.Is(err, settings.ErrRestart) || ctx.Err() != nil {
+		return err
+	}
+	// 在前景執行時沒有系統服務代為重新啟動，因此以同樣的參數重新執行自己。
+	stop()
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "套用新設定，重新啟動")
+	return syscall.Exec(exe, os.Args, os.Environ())
 }

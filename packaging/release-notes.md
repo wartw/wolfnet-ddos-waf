@@ -9,7 +9,9 @@ sudo apt install ./scrubd_@VERSION@_amd64.deb
 sudo cat /etc/scrubd/initial-login.txt   # 第一次登入的密碼與動態碼，保存後請刪除
 ```
 
-升級時安裝新版 DEB 即可，設定會保留。安裝後預設為觀察模式，不會阻擋流量。
+全新安裝預設為清洗閘道，**外部主動連入會被拒絕**；透過 SSH 安裝時，會自動放行你目前的 IP。只想保護這台主機時，請改用 `sudo SCRUBD_MODE=host apt install ./scrubd_@VERSION@_amd64.deb`。
+
+Debian 12 請先啟用官方 backports，並加上 `-t bookworm-backports`。升級時安裝新版 DEB 即可，設定會保留。
 
 ### 其他發行版（例如 Rocky Linux）
 

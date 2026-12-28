@@ -913,7 +913,7 @@ func (m *Manager) warnings(c *Config) []string {
 		}
 	}
 	if managed && !wan.Alive(m.dir) {
-		out = append(out, "負責撥號與 DHCP 的服務沒有執行。請執行 sudo systemctl enable --now scrubd-wan")
+		out = append(out, "負責撥號與 DHCP 的服務沒有執行。請重新啟動這台主機")
 	}
 	if dial && !wan.PPPReady() {
 		out = append(out, "系統沒有 PPPoE 撥號程式。請安裝 ppp 套件，或重新執行安裝腳本")
