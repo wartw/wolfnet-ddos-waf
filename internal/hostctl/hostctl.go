@@ -130,6 +130,7 @@ type state struct {
 	LastReboot time.Time `json:"last_reboot"` // 最近一次處理過的重新開機時刻
 	Notified   string    `json:"notified"`    // 已提醒過的新核心
 	Expect     string    `json:"expect"`      // 重新開機後應該使用的核心
+	NetNotice  string    `json:"net_notice"`  // 上一次網路設定沒有保留的原因
 }
 
 // loadState 讀取狀態；第一次執行時從現在開始計算排程，不會立刻更新或重新開機。
