@@ -1,0 +1,15 @@
+# 製作映像檔或光碟安裝時沒有執行中的 systemd，因此延到第一次開機才設定，
+# 每台主機也才會產生各自的密碼與金鑰。成功後自動停用；失敗時下次開機會再試。
+[Unit]
+Description=scrubd 首次開機設定
+After=network.target local-fs.target systemd-modules-load.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/scrubd/install.sh --packaged --first-boot --no-deps-update
+ExecStartPost=/usr/bin/systemctl disable scrubd-firstboot.service
+StandardInput=null
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=multi-user.target

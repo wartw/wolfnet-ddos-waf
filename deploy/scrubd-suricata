@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# 管理 scrubd 專用的 Suricata：產生設定、更新規則、輪替告警檔。由 systemd 呼叫，不需要手動執行。
+#
+# 發行版原本的 /etc/suricata 完全不更動，只當作底稿讀取。
+# 自動判斷不合用時，可在 /etc/default/scrubd-suricata 指定：
+#   INTERFACES="eth0 ppp0"               要監看的對外網路介面
+#   HOME_NET="203.0.113.0/24,10.0.0.0/8"  要保護的網段
+set -Eeuo pipefail
+export LC_ALL=C
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+readonly RUN=/run/scrubd-suricata
+readonly STATE=/var/lib/scrubd-suricata
+readonly RULES=$STATE/rules/suricata.rules
+readonly EVE=/var/log/scrubd-suricata/eve.json
+readonly UNIT=scrubd-suricata.service
+readonly EVE_MAX=$((100 * 1024 * 1024))   # 告警檔超過這個大小就輪替，只保留前一份
+readonly RULES_MAX_AGE=$((24 * 60))       # 規則多久更新一次（分鐘）
+
+INTERFACES="" HOME_NET=""
+if [[ -r /etc/default/scrubd-suricata ]]; then . /etc/default/scrubd-suricata; fi
+
+# wan_interfaces 列出對外的網路介面，也就是有預設路由的介面，包括 SD-WAN 各線路自己的路由表。
+# 只監看對外介面，轉送流量才不會在內外各算一次。
+wan_interfaces() {
+  if [[ -n $INTERFACES ]]; then tr ' ,' '\n\n' <<<"$INTERFACES" | sed '/^$/d'; return; fi
+  { ip -4 route show table all default; ip -6 route show table all default; } 2>/dev/null |
+    awk '/unreachable|blackhole|prohibit/ { next } { for (i = 1; i < NF; i++) if ($i == "dev" && $(i + 1) != "lo") print $(i + 1) }' | sort -u
+}
+
+# home_net 列出要保護的網段：私有網段、本機的公開 IP，以及內部介面直接相連的網段。
+home_net() {
+  if [[ -n $HOME_NET ]]; then printf '%s' "$HOME_NET"; return; fi
+  local wan
+  wan=" $(wan_interfaces | tr '\n' ' ') "
+  {
+    printf '%s\n' 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7
+    ip -o addr show scope global | awk -v wan="$wan" '{ a = $4; if (index(wan, " " $2 " ")) sub(/\/.*/, "", a); print a }'
+  } | sort -u | paste -sd,
+}
+
+# write_vars 輸出規則用到的位址與連接埠變數。規則引用未定義的變數時會被停用，所以要列齊。
+write_vars() {
+  local f
+  printf 'vars:\n  address-groups:\n    HOME_NET: "[%s]"\n    EXTERNAL_NET: "!$HOME_NET"\n' "$(home_net)"
+  for f in HTTP_SERVERS SMTP_SERVERS SQL_SERVERS DNS_SERVERS TELNET_SERVERS DC_SERVERS DNP3_SERVER DNP3_CLIENT \
+    MODBUS_CLIENT MODBUS_SERVER ENIP_CLIENT ENIP_SERVER; do printf '    %s: "$HOME_NET"\n' "$f"; done
+  printf '    AIM_SERVERS: "$EXTERNAL_NET"\n'
+  cat <<'EOF'
+  port-groups:
+    HTTP_PORTS: "80"
+    SHELLCODE_PORTS: "!80"
+    ORACLE_PORTS: 1521
+    SSH_PORTS: 22
+    DNP3_PORTS: 20000
+    MODBUS_PORTS: 502
+    FILE_DATA_PORTS: "[$HTTP_PORTS,110,143]"
+    FTP_PORTS: 21
+    GENEVE_PORTS: 6081
+    VXLAN_PORTS: 4789
+    TEREDO_PORTS: 3544
+    SIP_PORTS: "[5060, 5061]"
+EOF
+}
+
+# write_config 產生設定檔到指定目錄。以發行版的設定為底，再覆寫本系統需要的部分。
+write_config() {
+  local dir=$1 f iface id=99
+  # run-as 會要求以 root 啟動再切換帳號；這裡由 systemd 直接以低權限帳號執行，因此移除。
+  awk '/^run-as:/ { skip = 1; next } /^[^ #]/ { skip = 0 } !skip' /etc/suricata/suricata.yaml >"$dir/base.yaml"
+  for f in classification.config reference.config threshold.config; do
+    if [[ -f /etc/suricata/$f ]]; then cat "/etc/suricata/$f" >"$dir/$f"; else : >"$dir/$f"; fi
+  done
+  {
+    printf '%%YAML 1.1\n---\ninclude: %s/base.yaml\n' "$RUN"
+    write_vars
+    printf 'default-rule-path: %s\nrule-files:\n  - suricata.rules\n' "${RULES%/*}"
+    printf 'classification-file: %s/classification.config\nreference-config-file: %s/reference.config\nthreshold-file: %s/threshold.config\n' "$RUN" "$RUN" "$RUN"
+    printf 'default-log-dir: %s\n' "${EVE%/*}"
+    cat <<'EOF'
+stats:
+  enabled: no
+unix-command:
+  enabled: no
+logging:
+  default-log-level: notice
+  outputs:
+    - console:
+        enabled: yes
+outputs:
+  - eve-log:
+      enabled: yes
+      filetype: regular
+      filename: eve.json
+      types:
+        - alert:
+            metadata: yes
+af-packet:
+EOF
+    while read -r iface; do
+      printf '  - interface: %s\n    cluster-id: %d\n    cluster-type: cluster_flow\n    defrag: yes\n' "$iface" "$id"
+      id=$((id - 1))
+    done < <(wan_interfaces)
+  } >"$dir/suricata.yaml"
+}
+
+# prepare 在啟動前產生設定；還沒有對外線路時失敗，由下一次檢查再啟動。
+prepare() {
+  [[ -n $(wan_interfaces) ]] || { echo "目前沒有對外線路，稍後再試" >&2; exit 1; }
+  write_config "$RUN"
+  chmod 644 "$RUN"/*
+}
+
+# refresh 每隔幾分鐘檢查一次：更新規則、跟上線路變動、輪替告警檔。
+refresh() {
+  local tmp
+  if [[ -z $(find -L "$RULES" -mmin -$RULES_MAX_AGE 2>/dev/null) ]]; then
+    # 失敗時沿用現有規則，下次再試。
+    if systemctl start scrubd-suricata-rules.service; then
+      # USR2 讓 Suricata 不中斷監看就換上新規則。
+      systemctl kill -s USR2 "$UNIT" 2>/dev/null || true
+    fi
+  fi
+  [[ -s $RULES && -n $(wan_interfaces) ]] || return 0
+  if ! systemctl is-active --quiet "$UNIT"; then
+    systemctl reset-failed "$UNIT" 2>/dev/null || true
+    systemctl start "$UNIT"
+    return
+  fi
+  tmp=$(mktemp -d)
+  # 線路或 IP 改變時，新舊設定會不同。
+  write_config "$tmp"
+  if ! cmp -s "$tmp/suricata.yaml" "$RUN/suricata.yaml"; then systemctl restart "$UNIT"; fi
+  rm -rf -- "$tmp"
+  if [[ $(stat -Lc %s "$EVE" 2>/dev/null || echo 0) -gt $EVE_MAX ]]; then
+    mv -f "$EVE" "$EVE.1"
+    systemctl kill -s HUP "$UNIT" # 重新開啟告警檔
+  fi
+}
+
+# update_rules 下載 ET Open 免費規則；由低權限的 scrubd-suricata-rules 服務執行。主要來源失敗時改用備用來源。
+update_rules() {
+  local host version n
+  # suricata-update 會停用變數未定義的規則，因此給它同一組變數。
+  { printf '%%YAML 1.1\n---\n'; write_vars; } >"$STATE/vars.yaml"
+  # 工控協定的解析預設關閉，這些規則只會在啟動時產生錯誤訊息。
+  echo 're:^alert (dnp3|modbus|enip) ' >"$STATE/disable.conf"
+  version=$(suricata -V | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
+  for host in rules.emergingthreats.net rules.emergingthreatspro.com; do
+    rm -rf -- "$STATE/new"
+    # suricata-update 下載失敗時仍可能回報成功，因此一律以規則數量判斷。
+    suricata-update update --quiet --no-test --no-reload --data-dir "$STATE" --output "$STATE/new" --suricata-conf "$STATE/vars.yaml" \
+      --disable-conf "$STATE/disable.conf" --enable-conf /dev/null --modify-conf /dev/null --drop-conf /dev/null \
+      --url "https://$host/open/suricata-$version/emerging.rules.tar.gz" || true
+    n=$(grep -cs '^alert ' "$STATE/new/suricata.rules" || true)
+    if ((n >= 10000)); then
+      mkdir -p "${RULES%/*}"
+      mv -f "$STATE/new/suricata.rules" "$RULES"
+      touch "$RULES"
+      echo "已從 $host 更新 $n 條規則"
+      return 0
+    fi
+    echo "$host 只提供 ${n:-0} 條規則，不採用" >&2
+  done
+  return 1
+}
+
+case ${1:-} in
+  prepare) prepare ;;
+  refresh) refresh ;;
+  rules) update_rules ;;
+  *) echo "用法：scrubd-suricata prepare|refresh|rules" >&2; exit 2 ;;
+esac

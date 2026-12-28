@@ -1,0 +1,11 @@
+#!/bin/sh
+# 移除套件前先停止並移除服務；升級時不動作，由新版的 postinst 換版，防護不會中斷。
+set -e
+
+[ "$1" = remove ] || exit 0
+
+systemctl disable scrubd-firstboot.service >/dev/null 2>&1 || true
+if systemd-detect-virt --quiet --chroot || [ ! -d /run/systemd/system ]; then
+  exit 0
+fi
+/usr/lib/scrubd/install.sh --uninstall --packaged </dev/null

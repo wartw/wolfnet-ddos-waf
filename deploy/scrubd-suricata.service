@@ -1,0 +1,47 @@
+# scrubd 專用的 Suricata：以封包規則偵測已知漏洞攻擊，只監看、不經手流量。
+# 與發行版的 suricata.service 分開，以臨時的低權限帳號執行。
+[Unit]
+Description=scrubd 封包規則偵測（Suricata）
+After=network-online.target
+Wants=network-online.target
+# 第一次下載規則完成後，由 scrubd-suricata-refresh 啟動
+ConditionPathExists=/var/lib/scrubd-suricata/rules/suricata.rules
+
+[Service]
+ExecStartPre=+/usr/local/sbin/scrubd-suricata prepare
+ExecStart=/usr/bin/env suricata -c /run/scrubd-suricata/suricata.yaml --af-packet
+Restart=on-failure
+RestartSec=30
+
+DynamicUser=yes
+User=scrubd-ids
+StateDirectory=scrubd-suricata
+LogsDirectory=scrubd-suricata
+RuntimeDirectory=scrubd-suricata
+UMask=0022
+
+# 清洗優先：記憶體或 CPU 不足時，先犧牲偵測
+OOMScoreAdjust=500
+CPUWeight=20
+Nice=5
+MemoryMax=50%
+
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_PACKET AF_INET AF_INET6 AF_NETLINK AF_UNIX
+InaccessiblePaths=-/etc/scrubd -/var/lib/scrubd
