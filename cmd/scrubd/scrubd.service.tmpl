@@ -2,11 +2,13 @@
 Description={{Description}}
 After=network-online.target nftables.service
 Wants=network-online.target
+# 套用設定時會自行重新啟動，不可因為次數多就停止保護
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart={{Path | cmdEscape}}{{range Arguments}} {{. | cmd}}{{end}}
 Restart=always
-RestartSec=5
+RestartSec=2
 LimitNOFILE=1048576
 # 5.11 以前的核心把 XDP 名單的記憶體算在這個上限
 LimitMEMLOCK=infinity
@@ -23,6 +25,10 @@ NoNewPrivileges=yes
 # 自動放行連接埠時，舊版 iptables 需要這個鎖定檔才能和其他程式輪流修改規則
 ExecStartPre=-+/usr/bin/touch /run/xtables.lock
 ReadWritePaths=-/run/xtables.lock
+# 主程式沒有修改核心設定的權限，封包轉送在啟動前依防護範圍準備好
+ExecStartPre=-+{{Path | cmdEscape}} kernel-setup -config {{index Arguments 2 | cmd}}
+# 管理介面會修改設定檔與上傳的憑證
+ReadWritePaths=-/etc/scrubd
 StateDirectory=scrubd
 StateDirectoryMode=0700
 ProtectSystem=strict

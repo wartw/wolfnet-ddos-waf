@@ -12,18 +12,18 @@ import (
 
 // getVulns 回傳弱點掃描的狀態與結果。
 func (s *Server) getVulns(call) (any, error) {
-	if s.d.Vulns == nil {
+	if s.d.Vulns.Get() == nil {
 		return nil, errOff
 	}
-	return s.d.Vulns.View(), nil
+	return s.d.Vulns.Get().View(), nil
 }
 
 // getVuln 回傳一項弱點的完整內容。
 func (s *Server) getVuln(c call) (any, error) {
-	if s.d.Vulns == nil {
+	if s.d.Vulns.Get() == nil {
 		return nil, errOff
 	}
-	r, err := s.d.Vulns.Detail(c.r.URL.Query().Get("key"))
+	r, err := s.d.Vulns.Get().Detail(c.r.URL.Query().Get("key"))
 	if err != nil {
 		return nil, httpx.APIError{Code: http.StatusNotFound, Msg: err.Error()}
 	}
@@ -32,10 +32,10 @@ func (s *Server) getVuln(c call) (any, error) {
 
 // exportVulns 以 CSV 下載弱點清單；下載行為會留下稽核。
 func (s *Server) exportVulns(c call) (any, error) {
-	if s.d.Vulns == nil {
+	if s.d.Vulns.Get() == nil {
 		return nil, errOff
 	}
-	b, err := s.d.Vulns.CSV()
+	b, err := s.d.Vulns.Get().CSV()
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +51,7 @@ func (s *Server) exportVulns(c call) (any, error) {
 
 // vulnAction 解析要求、寫入稽核並執行；模組回傳的錯誤都是可以直接顯示給使用者的說明。
 func vulnAction[T any](s *Server, c call, action string, object func(T) string, fn func(T) error) (any, error) {
-	if s.d.Vulns == nil {
+	if s.d.Vulns.Get() == nil {
 		return nil, errOff
 	}
 	var in T
@@ -76,7 +76,7 @@ func (s *Server) startVulnScan(c call) (any, error) {
 			out = append(out, p.String())
 		}
 		return strings.Join(out, " ")
-	}, func(in input) error { return s.d.Vulns.Start(in.Targets, in.Full, c.sess.User.Name) })
+	}, func(in input) error { return s.d.Vulns.Get().Start(in.Targets, in.Full, c.sess.User.Name) })
 }
 
 // none 是沒有內容的要求。
@@ -87,17 +87,17 @@ func nothing(none) string { return "" }
 
 // cancelVulnScan 中止掃描。
 func (s *Server) cancelVulnScan(c call) (any, error) {
-	return vulnAction(s, c, "vuln.cancel", nothing, func(none) error { return s.d.Vulns.Cancel() })
+	return vulnAction(s, c, "vuln.cancel", nothing, func(none) error { return s.d.Vulns.Get().Cancel() })
 }
 
 // refreshVulnDB 要求立即更新漏洞資料。
 func (s *Server) refreshVulnDB(c call) (any, error) {
-	return vulnAction(s, c, "vuln.refresh", nothing, func(none) error { return s.d.Vulns.Refresh() })
+	return vulnAction(s, c, "vuln.refresh", nothing, func(none) error { return s.d.Vulns.Get().Refresh() })
 }
 
 // setVulnSchedule 修改定期掃描。
 func (s *Server) setVulnSchedule(c call) (any, error) {
-	return vulnAction(s, c, "vuln.schedule", func(in vulnscan.Schedule) string { return fmt.Sprintf("%+v", in) }, s.d.Vulns.SetSchedule)
+	return vulnAction(s, c, "vuln.schedule", func(in vulnscan.Schedule) string { return fmt.Sprintf("%+v", in) }, s.d.Vulns.Get().SetSchedule)
 }
 
 // acceptVuln 接受或重新提醒一項弱點。
@@ -108,7 +108,7 @@ func (s *Server) acceptVuln(c call) (any, error) {
 		Days   int    `json:"days"` // 0 代表取消接受
 	}
 	return vulnAction(s, c, "vuln.accept", func(in input) string { return fmt.Sprintf("%.200s（%d 天）%.200s", in.Key, in.Days, in.Reason) },
-		func(in input) error { return s.d.Vulns.SetAccept(in.Key, in.Reason, c.sess.User.Name, in.Days) })
+		func(in input) error { return s.d.Vulns.Get().SetAccept(in.Key, in.Reason, c.sess.User.Name, in.Days) })
 }
 
 // forgetVulnHost 移除已經不存在的設備。
@@ -116,5 +116,5 @@ func (s *Server) forgetVulnHost(c call) (any, error) {
 	type input struct {
 		Addr netip.Addr `json:"addr"`
 	}
-	return vulnAction(s, c, "vuln.forget", func(in input) string { return in.Addr.String() }, func(in input) error { return s.d.Vulns.Forget(in.Addr) })
+	return vulnAction(s, c, "vuln.forget", func(in input) string { return in.Addr.String() }, func(in input) error { return s.d.Vulns.Get().Forget(in.Addr) })
 }

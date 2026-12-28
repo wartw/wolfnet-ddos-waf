@@ -48,6 +48,7 @@ type Section struct {
 	Help   string  `json:"help,omitempty"`
 	Switch string  `json:"switch,omitempty"` // 啟用開關的欄位；關閉時收合其餘內容
 	Reauth bool    `json:"reauth,omitempty"` // 修改前必須再輸入一次密碼
+	Idle   bool    `json:"-"`                // 功能關閉時，修改其他欄位沒有作用，不需要重新啟動
 	Fields []Field `json:"fields"`
 }
 
@@ -151,7 +152,7 @@ var Schema = []Section{
 		{Key: "vuln_scan.db.url", Label: "漏洞資料：網址", Type: Text, Help: "{name} 會換成年份", More: true},
 		{Key: "vuln_scan.db.backups", Label: "漏洞資料：備用網址", Type: List, More: true},
 	})},
-	{ID: "edr", Title: "主機偵測（XDR）", Help: "在 Linux 與 Windows 主機安裝代理，偵測入侵跡象並可隔離主機。", Switch: "edr.enabled", Fields: []Field{
+	{ID: "edr", Title: "主機偵測（XDR）", Help: "在 Linux 與 Windows 主機安裝代理，偵測入侵跡象並可隔離主機。", Switch: "edr.enabled", Idle: true, Fields: []Field{
 		{Key: "edr.enabled", Label: "啟用主機偵測", Type: Bool},
 		{Key: "edr.listen", Label: "代理連入的位址", Type: Text, Help: "例如 :9444，受保護的主機必須連得到"},
 		{Key: "edr.max_agents", Label: "主機數量上限", Type: Int, Min: 1, Max: 10000, More: true},
@@ -160,13 +161,13 @@ var Schema = []Section{
 		{Key: "app_control.enabled", Label: "啟用應用程式控制", Type: Bool},
 		{Key: "app_control.fail_open", Label: "來不及判定時直接放行", Type: Bool, Help: "預設會捨棄封包，由用戶端重送"},
 	}, source("app_control", "應用特徵"))},
-	{ID: "tls_inspect", Title: "SSL 解密檢查", Help: "需要閘道模式。範圍與豁免在「SSL 解密檢查」頁編輯。", Switch: "tls_inspect.enabled", Fields: []Field{
+	{ID: "tls_inspect", Title: "SSL 解密檢查", Help: "需要閘道模式。範圍與豁免在「SSL 解密檢查」頁編輯。", Switch: "tls_inspect.enabled", Idle: true, Fields: []Field{
 		{Key: "tls_inspect.enabled", Label: "啟用 SSL 解密檢查", Type: Bool},
 		{Key: "tls_inspect.extra_ca_file", Check: "ca", Label: "內部網站使用的根憑證（CA）", Type: File},
 		{Key: "tls_inspect.listen_port", Label: "內部使用的連接埠", Type: Int, Min: 1, Max: 65535, More: true},
 		{Key: "tls_inspect.max_conns", Label: "同時連線上限", Type: Int, Min: 1, Max: 1_000_000, More: true},
 	}},
-	{ID: "web_filter", Title: "網站防護（WAF）", Help: "網站與防護模式在「網站與 WAF」頁編輯。", Switch: "web_filter.enabled", Fields: []Field{
+	{ID: "web_filter", Title: "網站防護（WAF）", Help: "網站與防護模式在「網站與 WAF」頁編輯。", Switch: "web_filter.enabled", Idle: true, Fields: []Field{
 		{Key: "web_filter.enabled", Label: "啟用網站防護", Type: Bool},
 		{Key: "web_filter.listen", Label: "HTTPS 監聽位址", Type: Text, Help: "例如 :443"},
 		{Key: "web_filter.http_listen", Label: "HTTP 監聽位址", Type: Text, Help: "把訪客轉到 HTTPS，例如 :80；啟用自動憑證時由它負責"},
@@ -177,7 +178,7 @@ var Schema = []Section{
 		{Key: "web_filter.tls_cert", KeyFile: "web_filter.tls_key", Label: "共用憑證", Type: Cert, Help: "選填，沒有個別指定憑證的網址使用這一張", More: true},
 		{Key: "web_filter.max_conns", Label: "同時連線上限", Type: Int, Min: 1, Max: 10_000_000, More: true},
 	}},
-	{ID: "acme", Title: "自動憑證（ACME）", Help: "自動申請與續期 HTTPS 憑證。網域必須指向這台主機，且外部能連到 80 埠。", Switch: "acme.enabled", Fields: []Field{
+	{ID: "acme", Title: "自動憑證（ACME）", Help: "自動申請與續期 HTTPS 憑證。網域必須指向這台主機，且外部能連到 80 埠。", Switch: "acme.enabled", Idle: true, Fields: []Field{
 		{Key: "acme.enabled", Label: "啟用自動憑證", Type: Bool},
 		{Key: "acme.agree_tos", Label: "我同意憑證機構的服務條款（https://letsencrypt.org/repository/）", Type: Bool},
 		{Key: "acme.email", Label: "聯絡信箱", Type: Text, Help: "選填"},
@@ -190,7 +191,7 @@ var Schema = []Section{
 		{Key: "acme.http_listen", Label: "驗證用的 HTTP 監聽位址", Type: Text, More: true},
 		{Key: "acme.ca_file", Check: "ca", Label: "內部憑證機構的根憑證", Type: File, Help: "使用公司自己的 ACME 伺服器時才需要", More: true},
 	}},
-	{ID: "bastion", Title: "堡壘機", Help: "集中管理 SSH 與 RDP 登入，並留下操作記錄。啟用時至少要有一位人員與一個目標。", Switch: "bastion.enabled", Reauth: true, Fields: []Field{
+	{ID: "bastion", Title: "堡壘機", Help: "集中管理 SSH 與 RDP 登入，並留下操作記錄。啟用時至少要有一位人員與一個目標。", Switch: "bastion.enabled", Idle: true, Reauth: true, Fields: []Field{
 		{Key: "bastion.enabled", Label: "啟用堡壘機", Type: Bool},
 		{Key: "bastion.targets", Label: "目標主機", Type: Objects, Item: []Field{
 			{Key: "name", Label: "名稱", Type: Text, Help: "小寫英文、數字與連字號"},

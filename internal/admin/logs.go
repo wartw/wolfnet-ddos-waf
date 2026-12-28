@@ -134,15 +134,15 @@ func (s *Server) downloadReport(c call) (any, error) {
 
 // getSyslog 回傳接收狀態與送出日誌的設備。
 func (s *Server) getSyslog(call) (any, error) {
-	if s.d.Syslog == nil {
+	if s.d.Syslog.Get() == nil {
 		return nil, errOff
 	}
-	return s.d.Syslog.Status(), nil
+	return s.d.Syslog.Get().Status(), nil
 }
 
 // searchSyslog 搜尋其他設備送來的日誌。
 func (s *Server) searchSyslog(c call) (any, error) {
-	if s.d.Syslog == nil {
+	if s.d.Syslog.Get() == nil {
 		return nil, errOff
 	}
 	v := c.r.URL.Query()
@@ -150,7 +150,7 @@ func (s *Server) searchSyslog(c call) (any, error) {
 	if n, err := strconv.Atoi(v.Get("severity")); err == nil {
 		q.Severity = n
 	}
-	r, err := s.d.Syslog.Search(c.r.Context(), q)
+	r, err := s.d.Syslog.Get().Search(c.r.Context(), q)
 	if err != nil {
 		return nil, busy(err)
 	}

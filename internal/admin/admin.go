@@ -45,6 +45,7 @@ import (
 	"scrubd/internal/sample"
 	"scrubd/internal/scrub"
 	"scrubd/internal/sdwan"
+	"scrubd/internal/settings"
 	"scrubd/internal/syslogd"
 	"scrubd/internal/tlsinspect"
 	"scrubd/internal/vulnscan"
@@ -74,8 +75,9 @@ type Deps struct {
 	Inspect  *tlsinspect.Proxy
 	Geo      *geo.DB
 	Analysis *analysis.Analyzer
-	Syslog   *syslogd.Server
-	Vulns    *vulnscan.Scanner
+	Syslog   *core.Ref[syslogd.Server]   // 可在執行中開關，因此每次使用都要以 Get 取得
+	Vulns    *core.Ref[vulnscan.Scanner] // 同上
+	Settings *settings.Store
 	EDR      *edr.Server
 	Cases    *cases.Manager
 	Notify   *notify.Notifier
@@ -364,7 +366,7 @@ func (s *Server) whoami(c call) (any, error) {
 		"backend": s.d.Backend.Name(), "caps": s.d.Backend.Caps(), "dry_run": s.d.Guard.DryRun(),
 		"features": map[string]bool{"scrub": s.d.Engine != nil, "engine": s.d.Modes != nil, "policy": s.d.Policy != nil, "feeds": s.d.Feeds != nil,
 			"web": s.d.Web != nil, "certs": s.d.Certs != nil || s.d.Web != nil, "bastion": s.d.Bastion != nil, "dns": s.d.DNS != nil, "dhcp": s.d.DHCP != nil, "samples": s.d.Samples != nil, "apps": s.d.Apps != nil, "inspect": s.d.Inspect != nil, "geo": s.d.Geo != nil,
-			"cases": s.d.Cases != nil, "edr": s.d.EDR != nil, "notify": s.d.Notify != nil, "analysis": s.d.Analysis != nil, "vulns": s.d.Vulns != nil, "syslog": s.d.Syslog != nil, "sdwan": s.d.SDWAN != nil, "qos": s.d.QoS != nil},
+			"cases": s.d.Cases != nil, "edr": s.d.EDR != nil, "notify": s.d.Notify != nil, "analysis": s.d.Analysis != nil, "vulns": s.d.Vulns.Get() != nil, "syslog": s.d.Syslog.Get() != nil, "sdwan": s.d.SDWAN != nil, "qos": s.d.QoS != nil},
 	}, nil
 }
 
@@ -518,7 +520,7 @@ func (s *Server) checkGeo(p policy.Policy) error {
 		return nil
 	}
 	if s.d.Geo == nil {
-		return errors.New("請先在設定檔啟用 feeds 與 feeds.geo，才能使用國家與 ASN")
+		return errors.New("請先到「系統設定」啟用動態名單與國家資料，才能使用國家與 ASN")
 	}
 	haveCountry, haveASN := s.d.Geo.Ready()
 	if (country && !haveCountry) || (asn && !haveASN) {

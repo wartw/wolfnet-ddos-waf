@@ -48,6 +48,7 @@ type Notice struct {
 	Time   time.Time `json:"time"`
 	Items  []string  `json:"items"`
 	Reason string    `json:"reason"`
+	Told   bool      `json:"told"` // 已寫入事件與稽核
 }
 
 // Change 是一項改變，供確認畫面與稽核使用。
@@ -149,7 +150,7 @@ func (s *Store) restoreLocked(reason string) error {
 	if err := policy.WriteFileAtomic(s.path, b); err != nil {
 		return fmt.Errorf("無法復原設定：%w", err)
 	}
-	s.notice = &Notice{time.Now(), s.pend.Items, reason}
+	s.notice = &Notice{Time: time.Now(), Items: s.pend.Items, Reason: reason}
 	err = writeJSON(s.file("notice"), s.notice)
 	return errors.Join(err, s.commitLocked())
 }
@@ -323,6 +324,20 @@ func (s *Store) Revert() error {
 	return nil
 }
 
+// Announce 回傳還沒寫入事件與稽核的復原說明；每一次復原只會回傳一次。
+func (s *Store) Announce() *Notice {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.notice == nil || s.notice.Told {
+		return nil
+	}
+	s.notice.Told = true
+	if err := writeJSON(s.file("notice"), s.notice); err != nil {
+		slog.Error("無法更新設定狀態", "err", err)
+	}
+	return s.notice
+}
+
 // Dismiss 關閉自動復原的說明。
 func (s *Store) Dismiss() error {
 	s.mu.Lock()
@@ -437,6 +452,8 @@ func (s *Store) prepare(rev string, in map[string]json.RawMessage) (Plan, *batch
 	plan := Plan{Changes: []Change{}}
 	edits := map[string]any{}
 	for _, sec := range Schema { // 依畫面順序處理，錯誤與稽核的順序才會固定
+		_, toggled := in[sec.Switch]
+		idle := sec.Idle && !toggled && lookup(vals, sec.Switch) != true
 		for _, f := range sec.Fields {
 			r, ok := in[f.Key]
 			if !ok {
@@ -467,9 +484,9 @@ func (s *Store) prepare(rev string, in map[string]json.RawMessage) (Plan, *batch
 			} else {
 				plan.Changes = append(plan.Changes, Change{f.Key, f.Label, from, to})
 			}
-			plan.Confirm = plan.Confirm || f.Guard
+			plan.Confirm = plan.Confirm || f.Guard && !idle
 			plan.reauth = plan.reauth || sec.Reauth
-			plan.Restart = plan.Restart || !slices.ContainsFunc(s.live, func(l live) bool { return strings.HasPrefix(f.Key, l.prefix) })
+			plan.Restart = plan.Restart || !idle && !slices.ContainsFunc(s.live, func(l live) bool { return strings.HasPrefix(f.Key, l.prefix) })
 		}
 	}
 	for k := range in {

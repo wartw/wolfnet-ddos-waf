@@ -84,6 +84,15 @@ func TestKernelAcceptsRules(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, e := range []Edge{
+		{WANs: []string{"eth0", "ppp0"}, Drop: true, Share: []string{"eth0"}},
+		{WANs: []string{"eth0"}, Drop: true, Near: []netip.Prefix{pfx("192.168.1.0/24"), pfx("fd00::/64")}},
+		{WANs: []string{"eth0"}}, {},
+	} {
+		if err := b.SetEdge(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if a, err := b.DNSAttempts(ctx); err != nil || len(a) != 0 {
 		t.Fatal(a, err)
 	}

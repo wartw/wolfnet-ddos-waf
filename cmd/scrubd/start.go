@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"scrubd/internal/accel"
@@ -37,6 +38,7 @@ import (
 	"scrubd/internal/sample"
 	"scrubd/internal/scrub"
 	"scrubd/internal/sdwan"
+	"scrubd/internal/settings"
 	"scrubd/internal/suricata"
 	"scrubd/internal/syslogd"
 	"scrubd/internal/tlsinspect"
@@ -45,7 +47,17 @@ import (
 )
 
 // start 依設定組裝所有模組並執行到結束。結束時一定會移除防火牆規則。
+// 回傳 settings.ErrRestart 代表應該以新的（或復原後的）設定重新啟動。
 func start(ctx context.Context, path string) (err error) {
+	store, err := settings.Open(path) // 必須早於讀取設定：未確認的新設定會在這裡換回原本的內容
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil && ctx.Err() == nil && !errors.Is(err, settings.ErrRestart) && store.Failed(err) {
+			err = errors.Join(settings.ErrRestart, err)
+		}
+	}()
 	cfg, err := config.Load(path)
 	if err != nil {
 		return err
@@ -63,6 +75,13 @@ func start(ctx context.Context, path string) (err error) {
 		return err
 	}
 	events := core.NewEvents(500)
+	if n := store.Announce(); n != nil {
+		detail := fmt.Sprintf("%s；復原的項目：%s", n.Reason, strings.Join(n.Items, "、"))
+		events.Add("alert", "settings", "已自動換回原本的設定。%s", detail)
+		if err := log.Write(audit.Record{Actor: "system", Action: "settings.expired", Detail: detail}); err != nil {
+			return err
+		}
+	}
 
 	backend, err := platform.New()
 	if err != nil {
@@ -104,26 +123,35 @@ func start(ctx context.Context, path string) (err error) {
 	}
 	defer func() { err = errors.Join(err, backend.Close()) }()
 
-	protected := allow
-	if cfg.VulnScan.Enabled {
-		// 其他設備可能把本機的弱點掃描當成攻擊回報，不可因此封鎖自己。
-		protected = append(slices.Clone(allow), ownAddresses()...)
-	}
+	// 本機位址永遠不封鎖：其他設備可能把本機的弱點掃描當成攻擊回報，而弱點掃描可以在執行中啟用。
+	protected := append(slices.Clone(allow), ownAddresses()...)
 	guard := scrub.NewGuard(scrub.GuardConfig{Allow: protected, DryRun: cfg.Scrub.DryRun, Duration: cfg.Scrub.Block.Duration,
 		MaxDuration: cfg.Scrub.Block.MaxDuration, MaxEntries: cfg.Scrub.Block.MaxEntries}, backend, events, log)
 	detect := scrub.NewEngine(backend, guard, events, cfg.Scrub.Interval, cfg.Scrub.TotalPPS, scrub.NewStrikeDetector(cfg.Scrub.Strikes))
-	mods := []core.Module{detect}
-	deps := admin.Deps{Node: cfg.Node.Name, Version: version, Backend: backend, Guard: guard, Engine: detect, Events: events, Log: log, Geo: places, Gateway: opts.Gateway}
+	mods := []core.Module{detect, store}
+	deps := admin.Deps{Settings: store, Syslog: new(core.Ref[syslogd.Server]), Vulns: new(core.Ref[vulnscan.Scanner]), Node: cfg.Node.Name, Version: version, Backend: backend, Guard: guard, Engine: detect, Events: events, Log: log, Geo: places, Gateway: opts.Gateway}
 
 	onLog, err := addAnalysis(cfg, &deps, &mods)
 	if err != nil {
 		return err
 	}
-	if cfg.Syslog.Enabled {
-		if deps.Syslog, err = syslogd.New(cfg.Syslog, dir, guard, events, onLog); err != nil {
-			return fmt.Errorf("Syslog：%w", err)
+	needs := newPortNeeds(cfg, &deps) // 套用防火牆規則時就會用到，內容則在開始執行後才讀取
+	// 下列功能可以在執行中開關或修改，不必重新啟動整個服務。
+	onLine := liveSlots{store: store, needs: needs, mods: &mods}
+	if err := onLine.add("Syslog 接收", "syslog.", cfg, func(c *config.Config) (core.Module, error) {
+		if !c.Syslog.Enabled {
+			deps.Syslog.Set(nil)
+			return nil, nil
 		}
-		mods = append(mods, deps.Syslog)
+		m, err := syslogd.New(c.Syslog, dir, guard, events, onLog)
+		if err != nil {
+			deps.Syslog.Set(nil)
+			return nil, fmt.Errorf("Syslog：%w", err)
+		}
+		deps.Syslog.Set(m)
+		return m, nil
+	}); err != nil {
+		return err
 	}
 
 	if sw, ok := backend.(platform.ModeSwitcher); ok {
@@ -145,7 +173,6 @@ func start(ctx context.Context, path string) (err error) {
 	if err := addXDR(cfg, &deps, &mods); err != nil {
 		return err
 	}
-	needs := newPortNeeds(cfg, &deps) // 套用防火牆規則時就會用到，內容則在開始執行後才讀取
 	var own func(context.Context, []autoopen.Port) ([]string, error)
 	if cfg.Firewall.Enabled {
 		own = needs.own
@@ -199,6 +226,11 @@ func start(ctx context.Context, path string) (err error) {
 			return err
 		}
 		defer deps.Policy.Close()
+		if deps.Gateway {
+			edge := &edgeModule{needs: needs, backend: backend, events: events}
+			edge.sync(ctx) // 先擋下外部連入，再開始提供服務
+			mods = append(mods, edge)
+		}
 		warnGeo(&deps)
 	}
 	if sampling {
@@ -209,15 +241,23 @@ func start(ctx context.Context, path string) (err error) {
 		deps.Accel = accel.New(cfg.Accel.GPU, accel.Socket, func(level, text string) { events.Add(level, "accel", "%s", text) })
 		deps.Scans = sample.NewScanner(deps.Samples, deps.Accel)
 	}
-	if cfg.VulnScan.Enabled {
-		exploited := func(string) bool { return false }
-		if deps.Feeds != nil {
-			exploited = deps.Feeds.Exploited
+	exploited := func(string) bool { return false }
+	if deps.Feeds != nil {
+		exploited = deps.Feeds.Exploited
+	}
+	if err := onLine.add("弱點掃描", "vuln_scan.", cfg, func(c *config.Config) (core.Module, error) {
+		deps.Vulns.Set(nil)
+		if !c.VulnScan.Enabled {
+			return nil, nil
 		}
-		if deps.Vulns, err = vulnscan.New(cfg.VulnScan, filepath.Join(dir, "vulnscan"), events, feed.NewClient(), exploited); err != nil {
-			return fmt.Errorf("弱點掃描：%w", err)
+		m, err := vulnscan.New(c.VulnScan, filepath.Join(dir, "vulnscan"), events, feed.NewClient(), exploited)
+		if err != nil {
+			return nil, fmt.Errorf("弱點掃描：%w", err)
 		}
-		mods = append(mods, deps.Vulns)
+		deps.Vulns.Set(m)
+		return m, nil
+	}); err != nil {
+		return err
 	}
 	if err := addCerts(cfg, &deps, &mods); err != nil {
 		return err
@@ -225,8 +265,13 @@ func start(ctx context.Context, path string) (err error) {
 	if err := addWeb(cfg, &deps, &mods, bundle); err != nil {
 		return err
 	}
-	if cfg.Suricata.EveFile != "" {
-		mods = append(mods, suricata.New(cfg.Suricata.EveFile, guard, events))
+	if err := onLine.add("Suricata 告警", "suricata.", cfg, func(c *config.Config) (core.Module, error) {
+		if c.Suricata.EveFile == "" {
+			return nil, nil
+		}
+		return suricata.New(c.Suricata.EveFile, guard, events), nil
+	}); err != nil {
+		return err
 	}
 	// DHCP 一律載入，是否發放由 WEB 介面的開關決定；預設關閉，不會開啟任何通訊端。
 	if deps.DHCP, err = dhcp.New(dir, events); err != nil {
@@ -242,6 +287,10 @@ func start(ctx context.Context, path string) (err error) {
 		if cfg.Bastion.Web.Enabled {
 			mods = append(mods, deps.Bastion.NewPortal(autoCert(deps.Certs, cfg.Bastion.Web.ACMEHost)))
 		}
+		// 人員與目標可以在執行中修改；其他人進行中的工作階段不受影響。
+		for _, k := range []string{"bastion.users", "bastion.targets"} {
+			store.Live(k, func(c *config.Config) error { return deps.Bastion.Reload(c.Bastion) })
+		}
 	}
 	if cfg.Admin.Enabled {
 		a, err := admin.New(cfg.Admin, dir, deps)
@@ -252,10 +301,35 @@ func start(ctx context.Context, path string) (err error) {
 		mods = append(mods, a)
 	}
 	if cfg.Scrub.DryRun {
-		events.Add("warn", "main", "目前為觀察模式，只記錄不阻擋；確認無誤判後請把 scrub.dry_run 改為 false")
+		events.Add("warn", "main", "目前為觀察模式，只記錄不阻擋；確認沒有誤判後，請到「系統設定」關閉觀察模式")
 	}
 	err = core.RunAll(ctx, mods...)
 	return errors.Join(err, log.Write(audit.Record{Actor: "system", Action: "service.stop"}))
+}
+
+// liveSlots 登記可以在執行中開關或修改的模組。
+type liveSlots struct {
+	store *settings.Store
+	needs *portNeeds
+	mods  *[]core.Module
+}
+
+// add 依目前的設定建立模組，並登記 prefix 開頭的設定改變時如何更換。build 在功能停用時回傳 nil。
+func (l liveSlots) add(name, prefix string, cfg *config.Config, build func(*config.Config) (core.Module, error)) error {
+	m, err := build(cfg)
+	if err != nil {
+		return err
+	}
+	slot := core.NewSlot(name, m)
+	*l.mods = append(*l.mods, slot)
+	l.store.Live(prefix, func(c *config.Config) error {
+		if err := slot.Swap(func() (core.Module, error) { return build(c) }); err != nil {
+			return err
+		}
+		l.needs.update(c) // 連接埠可能改變，立即更新自動放行
+		return nil
+	})
+	return nil
 }
 
 // addXDR 建立告警通知、事件案件與主機偵測。三者都在其他模組開始執行之前登記，才不會漏掉事件。
@@ -294,7 +368,7 @@ func addAnalysis(cfg *config.Config, deps *admin.Deps, mods *[]core.Module) (fun
 	}
 	a, err := analysis.New(filepath.Join(cfg.Node.DataDir, "analysis"), analysis.Options{Node: cfg.Node.Name, Version: version, DryRun: cfg.Scrub.DryRun,
 		Geo: deps.Geo, Retention: time.Duration(cfg.Analysis.RetentionDays) * 24 * time.Hour, Reports: cfg.Analysis.Reports, Events: deps.Events,
-		Extra: func() []analysis.Finding { return exposure(deps.Vulns) }})
+		Extra: func() []analysis.Finding { return exposure(deps.Vulns.Get()) }})
 	if err != nil {
 		return nil, fmt.Errorf("日誌分析：%w", err)
 	}

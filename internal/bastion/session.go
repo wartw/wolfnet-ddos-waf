@@ -108,7 +108,7 @@ func exit(ch ssh.Channel, code uint32) {
 func (s *Server) menu(ch ssh.Channel, u *user, echo bool) (string, error) {
 	var names []string
 	for _, n := range s.permitted(u) {
-		if s.targets[n].Protocol == "ssh" {
+		if t := s.dir.Load().targets[n]; t != nil && t.Protocol == "ssh" {
 			names = append(names, n)
 		}
 	}
@@ -387,7 +387,10 @@ func (s *Server) handleForward(ctx context.Context, nc ssh.NewChannel, u *user, 
 // 目的地可以寫目標名稱或位址，但連接埠必須與設定一致。
 func (s *Server) forwardTarget(u *user, host string, port uint32) *target {
 	for _, name := range s.permitted(u) {
-		t := s.targets[name]
+		t := s.dir.Load().targets[name]
+		if t == nil {
+			continue
+		}
 		h, p, err := net.SplitHostPort(t.Address)
 		if err != nil || p != strconv.FormatUint(uint64(port), 10) || (host != name && host != h) {
 			continue
