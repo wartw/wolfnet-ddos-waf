@@ -224,6 +224,14 @@ func (n *nftBackend) SetOpenings(ctx context.Context, os []Opening) error {
 	return n.load(ctx, nftOpenings(os))
 }
 
+// SetEdge 以單一交易取代對外介面的處理方式。
+func (n *nftBackend) SetEdge(ctx context.Context, e Edge) error {
+	if !n.opts.Firewall || !n.opts.Gateway {
+		return nil
+	}
+	return n.load(ctx, nftEdge(e))
+}
+
 // maxAttempts 是回報嘗試繞過強制 DNS 的裝置數上限。
 const maxAttempts = 50
 

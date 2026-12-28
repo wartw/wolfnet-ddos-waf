@@ -123,6 +123,10 @@ type Firewall struct {
 	Enabled       bool `yaml:"enabled"`
 	Sampling      bool `yaml:"sampling"`
 	SampleQuotaMB int  `yaml:"sample_quota_mb"`
+	// 以下只用於閘道模式。沒有填寫視為關閉，從舊版升級的主機才不會改變行為；全新安裝的範本會開啟。
+	WANIfaces  []string `yaml:"wan_ifaces"`  // 對外介面；空白時自動採用預設路由與多線路設定的介面
+	WANProtect bool     `yaml:"wan_protect"` // 拒絕從對外介面主動連入、又沒有被允許的連線
+	WANShare   bool     `yaml:"wan_share"`   // 讓內部網路共用對外介面的位址上網（來源 NAT）
 }
 
 // Accel 是大量運算的設定。
@@ -413,6 +417,9 @@ type AdminUser struct {
 	Role         string `yaml:"role"` // admin 可操作；analyst 只處理事件案件與主機；viewer 只能看
 }
 
+// ifaceRE 是網路介面名稱；內容會寫進核心規則，因此只接受安全的字元。
+var ifaceRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]{0,14}$`)
+
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
 // DefaultPath 是預設設定檔位置，DefaultDataDir 是預設資料目錄。
@@ -603,6 +610,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Firewall.SampleQuotaMB < 20 || c.Firewall.SampleQuotaMB > 1_000_000 {
 		bad("firewall.sample_quota_mb 必須介於 20 與 1000000")
+	}
+	if len(c.Firewall.WANIfaces) > 64 || slices.ContainsFunc(c.Firewall.WANIfaces, func(n string) bool { return !ifaceRE.MatchString(n) }) {
+		bad("firewall.wan_ifaces 含有不合法的介面名稱")
 	}
 	if !slices.Contains([]string{"auto", "prefer", "off"}, c.Accel.GPU) {
 		bad("accel.gpu 必須是 auto、prefer 或 off")

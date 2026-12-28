@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"scrubd/internal/admin"
 	"scrubd/internal/autoopen"
@@ -18,19 +19,36 @@ import (
 
 // portNeeds 收集目前啟用的功能需要放行的連接埠。每項功能只放行它需要的來源。
 type portNeeds struct {
-	fixed []autoopen.Port // 由設定檔決定，執行中不會改變
-	cfg   *config.Config
+	cfg   atomic.Pointer[config.Config] // 目前生效的設定；在介面修改後會換成新的一份，內容不可更動
 	deps  *admin.Deps
 	admin *admin.Server // 建立管理介面後填入；nil 代表沒有啟用
 }
 
-// newPortNeeds 整理設定檔中的服務。
+// newPortNeeds 建立收集器。
 func newPortNeeds(cfg *config.Config, deps *admin.Deps) *portNeeds {
-	n := &portNeeds{cfg: cfg, deps: deps}
+	n := &portNeeds{deps: deps}
+	n.cfg.Store(cfg)
+	return n
+}
+
+// config 回傳目前生效的設定。
+func (n *portNeeds) config() *config.Config { return n.cfg.Load() }
+
+// update 在執行中套用新的設定，並立即核對放行內容。
+func (n *portNeeds) update(cfg *config.Config) {
+	n.cfg.Store(cfg)
+	if n.deps.Ports != nil {
+		n.deps.Ports.Kick()
+	}
+}
+
+// configPorts 整理設定檔中的服務。
+func configPorts(cfg *config.Config) []autoopen.Port {
+	var out []autoopen.Port
 	add := func(on bool, name, proto, listen string, src []netip.Prefix) {
 		if p, ok := listening(name, proto, listen); on && ok {
 			p.Src = src
-			n.fixed = append(n.fixed, p)
+			out = append(out, p)
 		}
 	}
 	y, web, acme := cfg.Syslog, cfg.WebFilter, cfg.ACME
@@ -43,7 +61,7 @@ func newPortNeeds(cfg *config.Config, deps *admin.Deps) *portNeeds {
 	add(cfg.EDR.Enabled, "主機代理", "tcp", cfg.EDR.Listen, nil)
 	add(cfg.Bastion.Enabled, "堡壘機", "tcp", cfg.Bastion.Listen, nil)
 	add(cfg.Bastion.Enabled && cfg.Bastion.Web.Enabled, "堡壘機 RDP 入口", "tcp", cfg.Bastion.Web.Listen, nil)
-	return n
+	return out
 }
 
 // listening 把監聽位址轉成連接埠；只聽本機的服務不需要放行。
@@ -68,18 +86,19 @@ func listening(name, proto, listen string) (autoopen.Port, bool) {
 
 // want 回傳目前應該放行的內容。
 func (n *portNeeds) want() autoopen.Want {
-	w := autoopen.Want{Ports: slices.Clone(n.fixed)}
+	cfg := n.config()
+	w := autoopen.Want{Ports: configPorts(cfg)}
 	var p policy.Policy
 	if n.deps.Policy != nil {
 		p = n.deps.Policy.Get().Policy
 	}
-	if n.cfg.DNSFilter.Enabled {
-		w.Ports = append(w.Ports, dnsPorts(uint16(n.cfg.DNSFilter.DNSPort), p.DNS, n.dhcpIfaces(), n.wanIfaces(), interfaces())...)
+	if cfg.DNSFilter.Enabled {
+		w.Ports = append(w.Ports, dnsPorts(uint16(cfg.DNSFilter.DNSPort), p.DNS, n.dhcpIfaces(), n.wanIfaces(), interfaces())...)
 	}
 	if n.admin != nil {
 		// 沒有設定允許登入的來源時不自動放行：管理介面不該因為自動放行而對所有人開放。
 		if src := n.admin.AllowedSources(); len(src) > 0 {
-			if a, ok := listening("管理介面", "tcp", n.cfg.Admin.Listen); ok {
+			if a, ok := listening("管理介面", "tcp", cfg.Admin.Listen); ok {
 				a.Src = src
 				w.Ports = append(w.Ports, a)
 			}
@@ -131,9 +150,18 @@ func (n *portNeeds) dhcpIfaces() []string {
 	return n.deps.DHCP.Interfaces()
 }
 
-// wanIfaces 列出對外介面：多線路設定的線路，以及預設路由使用的介面。
+// wanIfaces 列出對外介面：多線路設定的線路，以及管理者指定的介面；沒有指定時採用預設路由使用的介面。
 func (n *portNeeds) wanIfaces() []string {
-	out := defaultRoutes()
+	out := slices.Clone(n.config().Firewall.WANIfaces)
+	if len(out) == 0 {
+		out = defaultRoutes()
+	}
+	return append(out, n.lineIfaces()...)
+}
+
+// lineIfaces 列出多線路設定的介面，包含撥號使用的實體網卡。
+func (n *portNeeds) lineIfaces() []string {
+	var out []string
 	if n.deps.SDWAN != nil {
 		for _, l := range n.deps.SDWAN.Lines() {
 			out = append(out, l.Iface, l.Parent)
@@ -173,6 +201,9 @@ func containerNet(name string) bool {
 	return slices.ContainsFunc([]string{"docker", "br-", "veth", "virbr", "vnet", "cni", "flannel", "cali", "podman", "lxc", "lxdbr", "scrubd"},
 		func(p string) bool { return strings.HasPrefix(name, p) })
 }
+
+// notLinkLocal 判斷網段是否不是鏈路本機位址；啟用中的介面都會自動取得這種位址，不代表有接上網路。
+func notLinkLocal(p netip.Prefix) bool { return !p.Addr().IsLinkLocalUnicast() }
 
 // private 挑出內部網段；鏈路本機位址每個介面都有，不能用來判斷。
 func private(ps []netip.Prefix) []netip.Prefix {
