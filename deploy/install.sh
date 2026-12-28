@@ -14,6 +14,7 @@ readonly DATA=/var/lib/scrubd
 readonly UNIT=/etc/systemd/system/scrubd.service
 readonly WAN_UNIT=/etc/systemd/system/scrubd-wan.service   # 對外線路：固定 IP、DHCP 與 PPPoE
 readonly WAN_SYSCTL=/etc/sysctl.d/98-scrubd-wan.conf
+readonly GUARD_SYSCTL=/etc/sysctl.d/97-scrubd-guard.conf
 readonly SYSCTL=/etc/sysctl.d/99-scrubd.conf
 readonly MODULES=/etc/modules-load.d/scrubd.conf
 readonly BACKUPS=/var/backups/scrubd
@@ -394,6 +395,33 @@ wan_sysctl() {
   sysctl -q -p "$WAN_SYSCTL" || warn "部分核心設定沒有生效，請檢查 $WAN_SYSCTL"
 }
 
+# guard_sysctl 設定抵擋 DoS 需要的核心選項。閘道與單機模式都適用，不影響轉送與路由。
+guard_sysctl() {
+  cat >"$GUARD_SYSCTL.new" <<'EOF'
+# scrubd DoS 防護需要的核心設定，由安裝腳本產生，升級時會更新；要調整時請另外建立編號較大的檔案。
+# SYN 洪水時不耗用連線佇列，並加大等待中的連線數。
+net.ipv4.tcp_syncookies = 1
+net.ipv4.tcp_max_syn_backlog = 8192
+net.core.somaxconn = 8192
+net.ipv4.tcp_synack_retries = 3
+# 途中設備不回報「封包過大」時，本機自己的連線會自動改用較小的封包。
+net.ipv4.tcp_mtu_probing = 1
+# 不回應廣播 ping，不接受由傳送端指定路徑的封包。
+net.ipv4.icmp_echo_ignore_broadcasts = 1
+net.ipv4.icmp_ignore_bogus_error_responses = 1
+net.ipv4.conf.all.accept_source_route = 0
+net.ipv4.conf.default.send_redirects = 0
+# 未完成的連線儘快釋放。核心還沒載入連線追蹤時會略過。
+net.netfilter.nf_conntrack_tcp_timeout_syn_recv = 30
+net.netfilter.nf_conntrack_tcp_timeout_syn_sent = 60
+EOF
+  chmod 644 "$GUARD_SYSCTL.new"
+  mv -f "$GUARD_SYSCTL.new" "$GUARD_SYSCTL"
+  # 連線追蹤的選項要先載入模組才存在。
+  modprobe nf_conntrack 2>/dev/null || true
+  sysctl -e -q -p "$GUARD_SYSCTL" || warn "部分核心設定沒有生效，請檢查 $GUARD_SYSCTL"
+}
+
 # dialed 判斷目前是否有 PPPoE 連線由線路服務維持。
 dialed() { compgen -G "$DATA/wan/pppoe-*.options" >/dev/null; }
 
@@ -441,7 +469,7 @@ backup_current() {
   if [[ -f $UNIT ]]; then cp -a "$UNIT" "$BACKUP/scrubd.service"; fi
   if [[ -f $WAN_UNIT ]]; then cp -a "$WAN_UNIT" "$BACKUP/scrubd-wan.service"; fi
   local f
-  for f in policy.json web.json engine.json sdwan.json qos.json; do
+  for f in policy.json web.json engine.json sdwan.json qos.json netguard.json; do
     if [[ -f $DATA/$f ]]; then cp -a "$DATA/$f" "$BACKUP/$f"; fi
   done
   # 代理的根憑證遺失時，所有主機都要重新註冊，因此一併備份。復原舊版時不還原這些資料，避免蓋掉新的案件與註冊。
@@ -467,7 +495,7 @@ rollback() {
     rm -f -- "$WAN_UNIT"
   fi
   local f
-  for f in policy.json web.json engine.json sdwan.json qos.json; do
+  for f in policy.json web.json engine.json sdwan.json qos.json netguard.json; do
     if [[ -f $BACKUP/$f ]]; then cp -a "$BACKUP/$f" "$DATA/$f"; fi
   done
   systemctl daemon-reload
@@ -645,12 +673,13 @@ do_uninstall() {
   if [[ -x $BIN ]]; then "$BIN" ports-clear 2>/dev/null || true; fi
   if [[ -f $UNIT && -x $BIN ]]; then "$BIN" service uninstall >/dev/null; fi
   remove_gpu
-  rm -f -- "$UNIT" "$WAN_UNIT" "$WAN_SYSCTL" "$BIN" "$AGENTS"/scrubd-agent-*
+  rm -f -- "$UNIT" "$WAN_UNIT" "$WAN_SYSCTL" "$GUARD_SYSCTL" "$BIN" "$AGENTS"/scrubd-agent-*
   rmdir "$AGENTS" "${AGENTS%/*}" 2>/dev/null || true
   if [[ $(readlink "$LINK" 2>/dev/null) == "$BIN" ]]; then rm -f -- "$LINK"; fi
   systemctl daemon-reload
   if have nft && nft list table inet scrubd >/dev/null 2>&1; then nft delete table inet scrubd; fi
   if have nft && nft list table inet scrubd_wan >/dev/null 2>&1; then nft delete table inet scrubd_wan; fi
+  if have nft && nft list table inet scrubd_guard >/dev/null 2>&1; then nft delete table inet scrubd_guard; fi
   # 服務正常停止時會自行清除 QoS；這裡處理異常結束的殘留。先移除規則表，流量才不會送往已移除的介面。
   if have nft && nft list table inet scrubd_qos >/dev/null 2>&1; then nft delete table inet scrubd_qos; fi
   local dev
@@ -723,6 +752,7 @@ do_install() {
   "$BIN" check >/dev/null
   install_unit
   wan_sysctl
+  guard_sysctl
   # 升級時維持原本的狀態：管理者刻意停用的服務不擅自啟動。
   if ((START)) && ((!had_unit || WAS_ACTIVE)); then
     info "啟動服務"

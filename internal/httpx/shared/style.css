@@ -86,3 +86,4 @@ td.name{min-width:110px}td .actions:has(button+button+button){min-width:160px}td
 .pair{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}.stored{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;font-size:14px}.stored>.full{flex-basis:100%}.stored summary,.form summary{cursor:pointer;padding:4px 0}.stored textarea,.stored input:not([type=file]){width:100%}
 .totp{display:flex;gap:18px;align-items:center;flex-wrap:wrap;margin:14px 0}.totp img{width:200px;height:200px;image-rendering:pixelated;background:#fff;padding:8px;border-radius:6px}
 td.any{overflow-wrap:anywhere}
+.panel+.scroll{margin-top:14px}

@@ -20,6 +20,9 @@ const markShift = 16
 // lineMark 是線路對應的標記值。
 func lineMark(id int) uint32 { return uint32(id) << markShift }
 
+// LineMark 是線路對應的標記值，供其他模組讓封包固定走這條線路。
+func LineMark(id int) uint32 { return lineMark(id) }
+
 // setMark 產生只改動線路位元的標記設定；target 為 ct 或 meta。
 func setMark(target string, id int) string {
 	return fmt.Sprintf("%s mark set %s mark and 0x%08x or 0x%08x", target, target, ^uint32(Mark), lineMark(id))

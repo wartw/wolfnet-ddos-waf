@@ -31,6 +31,7 @@ import (
 	"scrubd/internal/feed"
 	"scrubd/internal/geo"
 	"scrubd/internal/httpx"
+	"scrubd/internal/netguard"
 	"scrubd/internal/notify"
 	"scrubd/internal/platform"
 	"scrubd/internal/policy"
@@ -207,12 +208,13 @@ func start(ctx context.Context, path string) (err error) {
 	defer func() { err = errors.Join(err, deps.SDWAN.Close()) }()
 	mods = append(mods, deps.SDWAN)
 	addQoS(cfg, &deps, &mods)
+	addNetguard(cfg, allow, &deps, &mods)
 	bundle, err := addFeeds(ctx, cfg, &deps, &mods)
 	if err != nil {
 		return err
 	}
 	if cfg.Firewall.Enabled {
-		deps.Policy, err = policy.Open(ctx, filepath.Join(dir, "policy.json"), applier{backend, deps.Apps, deps.Inspect, deps.DNS, deps.Ports}, func(err error) {
+		deps.Policy, err = policy.Open(ctx, filepath.Join(dir, "policy.json"), applier{backend, deps.Apps, deps.Inspect, deps.DNS, deps.Ports, deps.Netguard}, func(err error) {
 			if err != nil {
 				events.Add("alert", "policy", "規則復原失敗，請立即檢查：%v", err)
 				return
@@ -454,6 +456,7 @@ type applier struct {
 	inspect *tlsinspect.Proxy
 	dns     *dnsfilter.Client
 	ports   *autoopen.Manager
+	guard   *netguard.Manager
 }
 
 // ApplyPolicy 先編譯所有規則，核心接受之後才一起生效；任何一步失敗都維持原本的規則。
@@ -483,6 +486,9 @@ func (a applier) ApplyPolicy(ctx context.Context, p policy.Policy) error {
 		a.dns.SetForce(p.DNS.Enabled)
 	}
 	a.ports.Kick()
+	if a.guard != nil {
+		a.guard.SetNAT(p.NAT)
+	}
 	return nil
 }
 
@@ -663,4 +669,21 @@ func addQoS(cfg *config.Config, deps *admin.Deps, mods *[]core.Module) {
 		func(level, text string) { deps.Events.Add(level, "qos", "%s", text) })
 	deps.SDWAN.Watch(deps.QoS.Wake)
 	*mods = append(*mods, deps.QoS)
+}
+
+// addNetguard 建立 DoS 與網路防護。對外線路由多線路功能提供，另外自動加上有預設路由的介面。
+func addNetguard(cfg *config.Config, allow []netip.Prefix, deps *admin.Deps, mods *[]core.Module) {
+	lines := func() []netguard.Line {
+		var out []netguard.Line
+		for _, l := range deps.SDWAN.Lines() {
+			if l.Enabled {
+				out = append(out, netguard.Line{Iface: l.Iface, Mark: sdwan.LineMark(l.ID)})
+			}
+		}
+		return out
+	}
+	deps.Netguard = netguard.New(filepath.Join(cfg.Node.DataDir, "netguard.json"), netguard.Options{Gateway: deps.Gateway, DryRun: cfg.Scrub.DryRun, Allow: allow}, lines,
+		func(level, text string) { deps.Events.Add(level, "netguard", "%s", text) })
+	deps.SDWAN.Watch(deps.Netguard.Wake)
+	*mods = append(*mods, deps.Netguard)
 }

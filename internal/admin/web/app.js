@@ -5,6 +5,7 @@ import { $, h, client, loginForm } from '/shared/ui.js';
 import { accessPage } from './access.js';
 import { dhcpPages } from './dhcp.js';
 import { logPages } from './logs.js';
+import { netguardPage } from './netguard.js';
 import { qosPage } from './qos.js';
 import { wanPages } from './sdwan.js';
 import { settingsPages } from './settings.js';
@@ -1003,6 +1004,8 @@ const actions = { 'service.start': '服務啟動', 'service.stop': '服務停止
   'session.open.ssh': '開始 SSH 連線', 'session.open.rdp': '開始 RDP 連線', 'session.open.forward': '開始轉送', 'dns.pause': '暫停 DNS 過濾', 'dns.resume': '恢復 DNS 過濾', 'dns.block': '封鎖網域', 'dns.unblock': '解除封鎖網域', 'dhcp.save': '修改 DHCP 設定', 'dhcp.held': 'DHCP 設定有風險，等待確認（尚未套用）', 'dhcp.force': '確認風險並套用 DHCP 設定', 'dhcp.lease.delete': '刪除 DHCP 租約', 'session.close': '連線結束', 'session.kill': '強制中斷', 'recording.download': '調閱操作記錄', 'sample.download': '下載封包樣本', 'report.create': '產生報表', 'report.download': '下載報表', 'web.sites': '修改網站設定', 'cert.retry': '要求申請憑證', 'cert.upload': '上傳憑證', 'cert.delete': '刪除憑證', 'acme.save': '修改 ACME 設定', 'acme.delete': '刪除 ACME 設定', 'case.update': '更新案件', 'case.settings': '修改案件流程', 'case.mute': '新增忽略規則', 'case.unmute': '刪除忽略規則', 'host.isolate': '隔離主機', 'host.release': '解除隔離', 'host.kill': '結束主機程序', 'host.token': '產生註冊碼', 'host.remove': '移除主機', 'host.settings': '修改主機偵測設定', 'notify.save': '修改通知通道', 'notify.delete': '刪除通知通道', 'notify.test': '測試通知', 'vuln.scan': '開始弱點掃描', 'vuln.cancel': '中止弱點掃描', 'vuln.schedule': '修改弱點掃描排程', 'vuln.accept': '變更弱點接受狀態', 'vuln.forget': '移除設備紀錄', 'vuln.refresh': '更新漏洞資料', 'vuln.export': '匯出弱點清單', 'audit.damaged': '稽核檔損壞' };
 Object.assign(actions, { 'settings.apply': '修改系統設定', 'settings.confirm': '確認系統設定', 'settings.revert': '換回系統設定', 'settings.expired': '自動換回系統設定', 'settings.dismiss': '關閉設定提醒', 'settings.peer': '讀取目標主機的公鑰或指紋', 'user.add': '新增管理帳號', 'user.update': '修改管理帳號', 'user.delete': '刪除管理帳號', 'user.password': '修改自己的密碼', 'sample.scan': '掃描封包樣本', 'accel.test': '測試 GPU' });
 mods.settings = '系統設定'; mods.accel = 'GPU 加速';
+mods.netguard = '網路防護';
+actions['netguard.set'] = '修改網路防護設定';
 /** 把動作代碼轉成中文。 */
 const actionText = a => a.endsWith('.failed') ? (actions[a.slice(0, -7)] || a) + '（失敗）' : actions[a] || a;
 /** 稽核頁。 */
@@ -1024,7 +1027,7 @@ const conf = settingsPages({ api, run, render, table, head, tag, edit, ask, toas
 const groups = [['監控', [['overview', '流量總覽', overview], ['analysis', '日誌分析', logs.analysisPage, 'analysis'], ['reports', '報表', logs.reportsPage, 'analysis'], ['events', '事件', events]]],
   ['事件應變', [['cases', '事件案件', xdr.casesPage, 'cases', 'duty'], ['hosts', '主機', xdr.hostsPage, 'edr', 'duty'], ['notify', '告警通知', xdr.notifyPage, 'notify', true]]],
   ['對外網路', [['sdwan', '多線路（SD-WAN）', wan.wanPage, 'sdwan'], ['qos', 'QoS 頻寬分配', qosPage({ api, run, render, table, head, tile, isAdmin }), 'qos']]],
-  ['防禦', [['engine', '清洗引擎', enginePage, 'engine'], ['blocks', '封鎖與可疑來源', blocks], ['firewall', '防火牆規則（ACL）', firewall, 'policy'], ['geo', '國家與 ASN', geoPage, 'geo'], ['objects', '位址群組與服務', objects, 'policy'], ['nat', '轉發與 NAT', nat, 'policy'], ['apps', '應用程式控制', appsPage, 'apps'], ['app-flows', '連線辨識紀錄', appFlows, 'apps', true], ['inspect', 'SSL 解密檢查', inspectPage, 'inspect'], ['feeds', '動態名單與 CVE', feeds, 'feeds'], ['samples', '攻擊封包樣本', samples, 'samples', true]]],
+  ['防禦', [['engine', '清洗引擎', enginePage, 'engine'], ['netguard', 'DoS 與網路防護', netguardPage({ api, run, render, table, head, tile, tag, short, isAdmin, edit }), 'netguard'], ['blocks', '封鎖與可疑來源', blocks], ['firewall', '防火牆規則（ACL）', firewall, 'policy'], ['geo', '國家與 ASN', geoPage, 'geo'], ['objects', '位址群組與服務', objects, 'policy'], ['nat', '轉發與 NAT', nat, 'policy'], ['apps', '應用程式控制', appsPage, 'apps'], ['app-flows', '連線辨識紀錄', appFlows, 'apps', true], ['inspect', 'SSL 解密檢查', inspectPage, 'inspect'], ['feeds', '動態名單與 CVE', feeds, 'feeds'], ['samples', '攻擊封包樣本', samples, 'samples', true]]],
   ['網站防護', [['web', '網站與 WAF', webPage, 'web'], ['web-attacks', '攻擊紀錄', webAttacks, 'web', true], ['certs', 'HTTPS 憑證', certsPage, 'certs']]],
   ['弱點掃描', [['vuln', '弱點', vulns.findingsPage, 'vulns', true], ['vuln-hosts', '設備', vulns.hostsPage, 'vulns', true], ['vuln-scan', '掃描與排程', vulns.scanPage, 'vulns', true]]],
   ['內部網路', [['dhcp', 'DHCP', dhcpPage, 'dhcp'], ['dns', 'DNS 過濾', dns, 'dns'], ['dns-queries', '查詢紀錄', dnsQueries, 'dns', true]]],
