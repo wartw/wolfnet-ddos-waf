@@ -22,6 +22,7 @@ import (
 // Status 是主機目前的狀態。
 type Status struct {
 	OS          string    `json:"os"`
+	Hostname    string    `json:"hostname"`
 	Settings    Settings  `json:"settings"`
 	Now         time.Time `json:"now"`  // 主機時間，含時區
 	Zone        string    `json:"zone"` // 時區名稱
@@ -52,6 +53,8 @@ type server struct {
 	st    state
 	kern  kernelInfo // 檢查較耗時，因此定期更新
 	drift time.Time  // 最近一次檢查登入是否仍關閉
+
+	applying bool // 正在套用或換回網路設定
 }
 
 // kernelInfo 是最近一次檢查核心與程式庫的結果。
@@ -95,6 +98,17 @@ func Serve(ctx context.Context, version string) error {
 	if err := os.Chmod(Socket, 0o600); err != nil {
 		return err
 	}
+	go func() { // 獨立執行，不受更新與核心檢查影響
+		for t := time.NewTicker(2 * time.Second); ; {
+			s.watchNet()
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+		}
+	}()
 	srv := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 5 * time.Second}
 	go func() { <-ctx.Done(); srv.Close() }()
 	go func() {
@@ -380,6 +394,7 @@ func (s *server) status() Status {
 	zone, _ := now.Zone()
 	x := Status{OS: osName(), Settings: s.st.Settings, Now: now, Zone: zone, Supported: manager() != "", Updating: updating(), Kernel: running(),
 		Pending: k.pending, Missing: k.missing, Fatal: k.fatal, Stale: k.stale, Approval: s.st.Approval, People: People(), Warnings: warnings()}
+	x.Hostname, _ = os.Hostname()
 	x.Boot, _ = bootTime()
 	x.RebootAsked = firstExisting("/run/reboot-required") != ""
 	if x.Settings.AutoUpdate && x.Supported {
@@ -417,6 +432,7 @@ func (s *server) routes() http.Handler {
 		})
 	}
 	done := map[string]bool{"ok": true}
+	s.configRoutes(handle)
 	handle("GET /status", func(*http.Request) (any, error) { return s.status(), nil })
 	handle("GET /journal", func(r *http.Request) (any, error) {
 		var after int64

@@ -25,6 +25,14 @@ func (s *Server) hostRoutes(admin func(string, handlerFunc)) {
 	admin("POST /api/host/reboot/cancel", s.cancelReboot)
 	admin("POST /api/host/lock", s.lockHost)
 	admin("POST /api/host/code", s.renewCode)
+	admin("GET /api/host/identity", s.getIdentity)
+	admin("POST /api/host/identity", s.setIdentity)
+	admin("GET /api/host/network", s.getNetwork)
+	admin("GET /api/host/network/state", s.getNetworkState)
+	admin("POST /api/host/network", s.setNetwork)
+	admin("POST /api/host/network/confirm", s.answerNetwork("confirm"))
+	admin("POST /api/host/network/revert", s.answerNetwork("revert"))
+	admin("POST /api/host/network/dismiss", s.answerNetwork("dismiss"))
 }
 
 // hostCall 呼叫主機維護服務，並把錯誤轉成可以顯示的訊息。
@@ -79,12 +87,10 @@ func (s *Server) getHostStatus(c call) (any, error) {
 	if err := s.hostCall(c, "status", nil, &st); err != nil {
 		return nil, err
 	}
-	name, _ := os.Hostname()
 	return struct {
 		hostctl.Status
-		Hostname string      `json:"hostname"`
-		Checks   []lockCheck `json:"checks"`
-	}{st, name, s.lockChecks(c)}, nil
+		Checks []lockCheck `json:"checks"`
+	}{st, s.lockChecks(c)}, nil
 }
 
 // getHostLog 回傳最近一次更新的完整過程。
@@ -187,6 +193,7 @@ func (s *Server) lockHost(c call) (any, error) {
 			return nil, httpx.Bad(errors.New("還不能關閉主機登入，否則你會無法管理這台主機。需要：" + x.Text))
 		}
 	}
+	// 名稱剛改完、主程式還沒重新啟動時，兩者會短暫不同；以重新啟動後的為準。
 	if name, err := os.Hostname(); err != nil || in.Hostname != name {
 		return nil, httpx.Bad(errors.New("主機名稱不符"))
 	}

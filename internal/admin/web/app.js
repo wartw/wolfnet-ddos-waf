@@ -5,6 +5,7 @@ import { $, h, client, loginForm } from '/shared/ui.js';
 import { accessPage } from './access.js';
 import { dhcpPages } from './dhcp.js';
 import { hostPage } from './host.js';
+import { networkPages } from './network.js';
 import { dnsActions, dnsPages } from './dns.js';
 import { logPages } from './logs.js';
 import { netguardPage } from './netguard.js';
@@ -1017,7 +1018,7 @@ actions['netguard.set'] = '修改網路防護設定';
 mods.host = '主機維護';
 Object.assign(actions, { 'host.schedule': '修改更新與重啟排程', 'host.update.start': '要求更新', 'host.update': '更新完成', 'host.update.failed': '更新失敗', 'host.kernel': '新核心等待確認', 'host.reboot.approve': '確認重新開機', 'host.reboot.cancel': '取消重新開機', 'host.reboot': '主機重新開機', 'host.reboot.held': '暫停重新開機', 'host.reboot.failed': '重新開機失敗', 'host.booted': '主機開機完成',
   'host.lock.request': '要求關閉主機登入', 'host.lock': '關閉主機登入', 'host.lock.boot': '開機選單沒有鎖定', 'host.lock.repaired': '再次關閉主機登入', 'host.lock.failed': '關閉主機登入失敗', 'host.unlock': '恢復主機登入', 'host.code': '更換救援碼', 'host.console': '登入主機操作畫面', 'host.console.denied': '主機操作畫面登入失敗', 'host.protect': '補回防護規則', 'host.state': '主機維護設定異常',
-  'host.network': '修改主機網路', 'host.listen': '修改管理介面位址', 'host.reset': '重設管理員密碼', 'host.access': '解除登入限制', 'host.policy': '清除防火牆規則', 'host.restart': '重新啟動防護服務', 'host.restore': '換回先前版本', 'host.poweroff': '主機關機' });
+  'host.network': '修改主機網路', 'host.identity': '修改主機名稱、時區與校時', 'host.net.try': '修改網路設定', 'host.net.applied': '套用網路設定', 'host.net.confirm': '確認網路設定', 'host.net.revert': '換回網路設定', 'host.net.reverted': '已換回網路設定', 'host.net': '換回網路設定', 'host.listen': '修改管理介面位址', 'host.reset': '重設管理員密碼', 'host.access': '解除登入限制', 'host.policy': '清除防火牆規則', 'host.restart': '重新啟動防護服務', 'host.restore': '換回先前版本', 'host.poweroff': '主機關機' });
 /** 把動作代碼轉成中文。 */
 const actionText = a => a.endsWith('.failed') ? (actions[a.slice(0, -7)] || a) + '（失敗）' : actions[a] || a;
 /** 稽核頁。 */
@@ -1038,6 +1039,7 @@ const xdr = xdrPages({ api, run, render, table, head, tile, tag, when, isAdmin, 
 const vulns = vulnPages({ api, run, render, table, head, tile, tag, when, ask, viewer, edit });
 const wan = wanPages({ api, run, render, table, head, tag, when, isAdmin, edit, showPending, rowButtons, loadApps, appName, me: () => me });
 const conf = settingsPages({ api, run, render, table, head, tag, edit, ask, toast, showLogin, hold: on => { paused = on; clearTimeout(timer); }, refresh: async () => { me = await api('session'); await render(); }, me: () => me });
+const network = networkPages({ api, run, render, table, head, tag, tile, edit, viewer, restarting: conf.restarting });
 const groups = [['監控', [['overview', '流量總覽', overview], ['analysis', '日誌分析', logs.analysisPage, 'analysis'], ['reports', '報表', logs.reportsPage, 'analysis'], ['events', '事件', events]]],
   ['事件應變', [['cases', '事件案件', xdr.casesPage, 'cases', 'duty'], ['hosts', '主機', xdr.hostsPage, 'edr', 'duty'], ['notify', '告警通知', xdr.notifyPage, 'notify', true]]],
   ['對外網路', [['sdwan', '多線路（SD-WAN）', wan.wanPage, 'sdwan'], ['qos', 'QoS 頻寬分配', qosPage({ api, run, render, table, head, tile, isAdmin }), 'qos']]],
@@ -1048,6 +1050,7 @@ const groups = [['監控', [['overview', '流量總覽', overview], ['analysis',
   ['堡壘機', [['bastion', '連線與目標', bastion, 'bastion'], ['recordings', '操作記錄', recordings, 'bastion', true]]],
   ['紀錄', [['syslog', 'Syslog', logs.syslogPage, 'syslog'], ['audit', '稽核', auditPage]]],
   ['系統', [['settings', '系統設定', conf.settingsPage, 'settings', true], ['users', '管理帳號', conf.usersPage, 'settings', true], ['access', '登入限制', accessPage({ api, run, render, table, head, tile, when, originOf, me: () => me }), '', true],
+    ['network', '主機與網路', network.page, 'host', true],
     ['host', '主機維護', hostPage({ api, run, render, table, head, tile, tag, when, ask, edit, viewer, me: () => me }), 'host', true]]]];
 
 /** 列出目前使用者看得到的頁面。 */
@@ -1062,6 +1065,7 @@ async function render(bg) {
   $('nav').replaceChildren(...visible().flatMap(([g, ps]) => [h('h3', {}, g), ...ps.map(p => h('a', { href: '#' + p[0], 'aria-current': p === cur ? 'page' : null }, p[1]))]));
   clearTimeout(timer);
   if (isAdmin() && me.features.settings) api('settings/state', undefined, true).then(st => { if (me) conf.banner($('notice'), st); }, () => {});
+  if (isAdmin() && me.features.host) api('host/network/state', undefined, true).then(st => { if (me) network.banner($('net-notice'), st); }, () => {});
   try {
     const out = await cur[2](bg);
     if (mine !== seq || !me) return;
@@ -1078,7 +1082,7 @@ const busy = () => document.querySelector('dialog') || draft?.dirty || wan.dirty
 
 /** 顯示登入畫面並清除畫面上的資料。 */
 function showLogin() {
-  me = null; draft = null; catalog = null; geoData = null; logs.reset(); wan.reset(); conf.reset(); paused = false; $('notice').replaceChildren();
+  me = null; draft = null; catalog = null; geoData = null; logs.reset(); wan.reset(); conf.reset(); paused = false; $('notice').replaceChildren(); $('net-notice').replaceChildren();
   clearTimeout(timer); clearInterval(countdown);
   document.querySelectorAll('dialog').forEach(d => d.remove());
   $('page').replaceChildren(); $('banner').replaceChildren();

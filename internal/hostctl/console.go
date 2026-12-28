@@ -360,7 +360,7 @@ func (c *console) network() error {
 			fmt.Printf("  %-16s %v\n", i.Name, as)
 		}
 	}
-	n := NetConfig{}
+	n := NetConfig{Mode: ModeDHCP}
 	if n.Iface, err = c.ask("介面名稱：", "Interface: "); err != nil || n.Iface == "" {
 		return err
 	}
@@ -368,8 +368,9 @@ func (c *console) network() error {
 	if err != nil {
 		return err
 	}
-	if n.DHCP = ip == ""; !n.DHCP {
-		if n.Addr, err = netip.ParsePrefix(ip); err != nil {
+	if ip != "" {
+		n.Mode, n.Addrs = ModeStatic, make([]netip.Prefix, 1)
+		if n.Addrs[0], err = netip.ParsePrefix(ip); err != nil {
 			return errors.New(c.t("IP 不正確，格式應為 192.168.1.10/24", "invalid address; expected 192.168.1.10/24"))
 		}
 		gw, err := c.ask("閘道（可留空）：", "Gateway (optional): ")
@@ -377,9 +378,11 @@ func (c *console) network() error {
 			return err
 		}
 		if gw != "" {
-			if n.Gateway, err = netip.ParseAddr(gw); err != nil {
+			g, err := netip.ParseAddr(gw)
+			if err != nil {
 				return err
 			}
+			n.Gateways = []netip.Addr{g}
 		}
 	}
 	dns, err := c.ask("DNS，以空白分隔（可留空）：", "DNS servers, space separated (optional): ")
@@ -392,6 +395,10 @@ func (c *console) network() error {
 			return err
 		}
 		n.DNS = append(n.DNS, a)
+	}
+	// 管理介面若有等待確認的網路設定，逾時會換回舊的，蓋掉這次的修改。
+	if err := keepNet(); err != nil {
+		return err
 	}
 	if err := n.Apply(os.Stdout); err != nil {
 		return err

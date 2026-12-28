@@ -261,5 +261,5 @@ export function settingsPages(ui) {
     await api('me/password', { old: v.old, new: v.new }); toast('密碼已修改');
   }, true);
 
-  return { settingsPage, usersPage, ownPassword, banner, dirty: () => me()?.role === 'admin' && Object.keys(edits).length > 0, reset: () => { data = null; edits = {}; } };
+  return { settingsPage, usersPage, ownPassword, banner, restarting, dirty: () => me()?.role === 'admin' && Object.keys(edits).length > 0, reset: () => { data = null; edits = {}; } };
 }

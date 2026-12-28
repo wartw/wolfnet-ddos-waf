@@ -141,7 +141,7 @@ func TestAdminUser(t *testing.T) {
 // TestInterfaces 確認只取代指定介面的段落。
 func TestInterfaces(t *testing.T) {
 	old := "source /etc/network/interfaces.d/*\nauto lo eth0\niface lo inet loopback\n\nallow-hotplug eth0\niface eth0 inet dhcp\n    mtu 1400\niface eth1 inet static\n    address 10.0.0.1/24\n"
-	n := NetConfig{Iface: "eth0", Addr: netip.MustParsePrefix("192.0.2.10/24"), Gateway: netip.MustParseAddr("192.0.2.1"), DNS: []netip.Addr{netip.MustParseAddr("192.0.2.53")}}
+	n := NetConfig{Iface: "eth0", Mode: ModeStatic, Addrs: []netip.Prefix{netip.MustParsePrefix("192.0.2.10/24")}, Gateways: []netip.Addr{netip.MustParseAddr("192.0.2.1")}, DNS: []netip.Addr{netip.MustParseAddr("192.0.2.53")}}
 	want := "source /etc/network/interfaces.d/*\nauto lo\niface lo inet loopback\n\niface eth1 inet static\n    address 10.0.0.1/24\n\nauto eth0\niface eth0 inet static\n    address 192.0.2.10/24\n    gateway 192.0.2.1\n    dns-nameservers 192.0.2.53\n"
 	if got := n.interfaces(old); got != want {
 		t.Errorf("得到：\n%s", got)
