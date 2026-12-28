@@ -1,6 +1,6 @@
 # scrubd：DDoS 清洗、防火牆與堡壘機
 
-這份文件說明如何安裝與操作 0.23.1 版。系統只在 Linux 上執行，支援 x86（64 與 32 位元）與 ARM（64 位元與 ARMv7）。
+這份文件說明如何安裝與操作 0.23.2 版。系統只在 Linux 上執行，支援 x86（64 與 32 位元）與 ARM（64 位元與 ARMv7）。
 需求與設計決定請看專案的架構文檔。
 
 這是第一版框架。正式上線前，請先在測試環境以觀察模式執行，並完成文末的「上線前確認」。
@@ -1030,7 +1030,7 @@ auth,authpriv.* action(type="omfwd" target="清洗主機的 IP" port="514" proto
 
 在主機螢幕輸入 `m`，再用管理員帳號、密碼與動態碼，或救援碼登入。可以設定網路、重設管理員密碼、解除登入限制、清除防火牆規則、重新啟動服務、查看紀錄、更新、換回先前的版本、重新開機，以及恢復主機登入。畫面不提供指令列。主機螢幕的內建字型無法顯示中文，因此會改用英文；序列埠顯示中文。
 
-開機失敗時會自動進入同一個畫面的救援模式。Ubuntu 與 Debian 也可以在開機選單選擇 recovery mode。
+開機失敗時會自動進入同一個畫面的救援模式。Ubuntu 與 Debian 也可以在開機選單選擇 recovery mode。關閉登入時，這兩個發行版的圖形開機選單會改成文字模式，否則 UEFI 主機進入救援模式後畫面會無法辨識。
 
 能接觸到機器的人仍可用其他裝置開機或拆走硬碟。需要防範時，請設定 BIOS 密碼、停用外部開機並使用硬碟加密。
 
@@ -1085,7 +1085,7 @@ sudo packaging/iso/build.sh 0.22.0 out/scrubd_0.22.0_amd64.deb   # ISO
 需要 Go 1.27 以上：
 
 ```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=0.23.1" -o scrubd ./cmd/scrubd
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=0.23.2" -o scrubd ./cmd/scrubd
 go vet ./... && go test ./...
 ```
 
