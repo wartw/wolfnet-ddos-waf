@@ -153,13 +153,13 @@ func (n *nftBackend) ApplyPolicy(ctx context.Context, p policy.Policy) error {
 	case (p.Apps.Enabled || p.Inspect.Enabled) && !n.opts.Gateway:
 		return errors.New("應用程式控制與 SSL 解密檢查需要把 scrub.mode 設為 gateway")
 	case p.Apps.Enabled && !n.opts.AppControl:
-		return errors.New("請先在設定檔把 app_control.enabled 設為 true")
+		return errors.New("請先到「系統設定」啟用應用程式控制")
 	case p.DNS.Enabled && !n.opts.Gateway:
 		return errors.New("強制 DNS 需要把 scrub.mode 設為 gateway")
 	case p.DNS.Enabled && n.opts.DNSPort == 0:
-		return errors.New("強制 DNS 需要先在設定檔啟用 dns_filter")
+		return errors.New("強制 DNS 需要先啟用 DNS 過濾")
 	case p.Inspect.Enabled && n.opts.InspectPort == 0:
-		return errors.New("請先在設定檔把 tls_inspect.enabled 設為 true")
+		return errors.New("請先到「系統設定」啟用 SSL 解密檢查")
 	}
 	// 在較慢的設備上套用大量規則需要一些時間，期間不能鎖住 mu，否則攻擊偵測會跟著停頓。
 	n.applyMu.Lock()
@@ -214,6 +214,22 @@ func (n *nftBackend) SetResolvers(ctx context.Context, ps []netip.Prefix) error 
 		return nil
 	}
 	return n.load(ctx, nftResolvers(ps))
+}
+
+// SetOpenings 以單一交易取代自動放行的連接埠。
+func (n *nftBackend) SetOpenings(ctx context.Context, os []Opening) error {
+	if !n.opts.Firewall {
+		return nil
+	}
+	return n.load(ctx, nftOpenings(os))
+}
+
+// SetEdge 以單一交易取代對外介面的處理方式。
+func (n *nftBackend) SetEdge(ctx context.Context, e Edge) error {
+	if !n.opts.Firewall || !n.opts.Gateway {
+		return nil
+	}
+	return n.load(ctx, nftEdge(e))
 }
 
 // maxAttempts 是回報嘗試繞過強制 DNS 的裝置數上限。

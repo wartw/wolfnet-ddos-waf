@@ -26,11 +26,14 @@ import (
 
 	"scrubd/internal/audit"
 	"scrubd/internal/authn"
+	"scrubd/internal/autoopen"
 	"scrubd/internal/bastion"
 	"scrubd/internal/config"
 	"scrubd/internal/feed"
+	"scrubd/internal/hostctl"
 	"scrubd/internal/platform"
 	"scrubd/internal/policy"
+	"scrubd/internal/settings"
 )
 
 // version 在編譯時由 -ldflags 填入。
@@ -46,6 +49,8 @@ const usage = `用法：scrubd <指令>
   run                     在前景執行
   wan                     執行線路服務（固定 IP、DHCP、PPPoE），由 systemd 啟動
   service <動作>          系統服務：install、uninstall、start、stop、restart
+  host <動作>             主機維護：serve、update、lock、unlock、status、remove
+  console                 主機螢幕上的操作畫面，由 systemd 啟動
   hash-password           產生管理介面的密碼雜湊
   totp <帳號>             產生動態驗證碼密鑰
   rdp-fingerprint <位址:埠>  取得 RDP 目標的憑證指紋
@@ -65,7 +70,11 @@ func main() {
 	}
 	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	path := fs.String("config", config.DefaultPath, "設定檔位置")
-	fs.Parse(os.Args[2:])
+	opts := os.Args[2:]
+	if os.Args[1] == "kernel-setup" && len(opts) > 0 && opts[0] == "run" {
+		opts = opts[1:] // 服務範本只能整串帶入主程式的參數，略過其中的指令名稱
+	}
+	fs.Parse(opts)
 	if err := dispatch(os.Args[1], *path, fs.Args()); err != nil {
 		fmt.Fprintln(os.Stderr, "錯誤：", err)
 		os.Exit(1)
@@ -95,8 +104,19 @@ func dispatch(cmd, path string, args []string) error {
 		return run(path)
 	case "wan":
 		return runWAN(path)
+	case "dns":
+		return runDNS()
 	case "service":
 		return control(path, args)
+	case "kernel-setup": // 由系統服務在啟動前以完整權限執行
+		return prepareKernel(path, "/proc/sys/", customSysctl)
+	case "ports-clear": // 供移除程式使用：服務異常結束時，清除留在主機防火牆的放行
+		autoopen.Clear(context.Background())
+		return nil
+	case "host":
+		return hostCommand(args)
+	case "console":
+		return hostctl.Console(version, len(args) > 0 && args[0] == "rescue")
 	case "hash-password":
 		return hashPassword()
 	case "totp":
@@ -177,7 +197,8 @@ func initConfig(path string) error {
 		return err
 	}
 	fmt.Printf("已建立 %s\n\n以下資料只會顯示這一次，請立即保存：\n  帳號：admin\n  密碼：%s\n  驗證器匯入：%s\n\n"+
-		"目前為觀察模式，不會阻擋任何流量。啟動前請先在 allowlist 填入你的管理 IP。\n",
+		"流量清洗目前為觀察模式，只記錄不封鎖；登入管理介面後，到「系統設定」關閉。\n"+
+		"閘道模式會拒絕外部主動連入，請先把你的管理 IP 填入 allowlist，否則無法從外部登入這台主機。\n",
 		path, password, authn.TOTPURI("scrubd", "admin", secret))
 	return nil
 }
@@ -293,7 +314,11 @@ func (p *program) Start(service.Service) error {
 	go func() {
 		defer close(p.done)
 		if err := start(ctx, p.path); err != nil && ctx.Err() == nil {
-			slog.Error("服務異常結束", "err", err)
+			if errors.Is(err, settings.ErrRestart) {
+				slog.Info("重新啟動服務以套用設定", "reason", err)
+			} else {
+				slog.Error("服務異常結束", "err", err)
+			}
 			os.Exit(1) // 交由服務管理員重新啟動
 		}
 	}()
@@ -344,8 +369,13 @@ func control(path string, args []string) error {
 	if err := service.Control(s, action); err != nil {
 		return err
 	}
-	if err := controlWAN(path, action); err != nil {
+	if err := errors.Join(controlWAN(path, action), controlDNS(action)); err != nil {
 		return err
+	}
+	if action == "install" {
+		if err := hostctl.InstallUnits(); err != nil {
+			return fmt.Errorf("主機維護服務：%w", err)
+		}
 	}
 	fmt.Println("完成")
 	return nil
@@ -362,5 +392,16 @@ func run(path string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return start(ctx, path)
+	err := start(ctx, path)
+	if !errors.Is(err, settings.ErrRestart) || ctx.Err() != nil {
+		return err
+	}
+	// 在前景執行時沒有系統服務代為重新啟動，因此以同樣的參數重新執行自己。
+	stop()
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "套用新設定，重新啟動")
+	return syscall.Exec(exe, os.Args, os.Environ())
 }

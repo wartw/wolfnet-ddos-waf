@@ -133,7 +133,7 @@ func (f *Filter) warnConfig() {
 		}
 		for h, c := range s.Certs {
 			if c.Source == SourceACME && f.certs == nil {
-				f.events.Add("warn", "web", "%s 設定了自動憑證，但設定檔的 acme 沒有啟用", h)
+				f.events.Add("warn", "web", "%s 設定了自動憑證，但自動憑證沒有啟用", h)
 			}
 			if c.Source == SourceFile && f.files.Get(c.ID) == nil {
 				f.events.Add("alert", "web", "%s 使用的上傳憑證無法讀取，請重新上傳並選擇", h)

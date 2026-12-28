@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -121,6 +122,13 @@ func (c Config) active() map[string]Scope {
 		}
 	}
 	return out
+}
+
+// Interfaces 列出正在發放位址的介面，已排序。
+func (m *Manager) Interfaces() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Sorted(maps.Keys(m.cur.Config.active()))
 }
 
 // apply 讓執行中的服務符合目前設定；沒有改變的介面不會中斷。呼叫者必須持有鎖。

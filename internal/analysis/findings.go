@@ -224,7 +224,7 @@ func findObserving(in input) []Finding {
 	if n := in.h.attacks(); in.dryRun && n >= detectHits {
 		return []Finding{{ID: "dry-run", Level: High, Title: "系統仍在觀察模式，攻擊來源沒有被封鎖",
 			Detail: fmt.Sprintf("期間偵測到 %s 次攻擊事件，但自動封鎖只有記錄、沒有生效。", comma(n)),
-			Advice: "確認封鎖清單沒有誤判後，把設定檔的 scrub.dry_run 改為 false，再重新啟動服務。", Page: "blocks"}}
+			Advice: "確認封鎖清單沒有誤判後，到「系統設定」的流量清洗關閉觀察模式。", Page: "blocks"}}
 	}
 	return nil
 }

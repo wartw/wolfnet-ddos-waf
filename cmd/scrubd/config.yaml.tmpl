@@ -8,7 +8,7 @@ node:
 # ── 流量清洗 ──────────────────────────────────────────────
 scrub:
   enabled: true
-  mode: host          # host：保護本機；gateway：同時清洗轉送流量與啟用 NAT
+  mode: gateway       # gateway：取代路由器，清洗經過的流量並負責 NAT；host：只保護這台主機
   dry_run: true       # 先觀察。確認沒有誤判後改為 false 才會真的阻擋
   allowlist: []       # 永遠不封鎖的來源，請先填入管理用 IP，例如 ["203.0.113.10/32"]
                       # 也請加入 DNS 伺服器、上游閘道與重要夥伴的 IP：
@@ -29,6 +29,16 @@ firewall:
   enabled: true
   sampling: true       # 保留攻擊封包樣本
   sample_quota_mb: 500
+  # 以下用於閘道模式
+  wan_ifaces: []       # 對外介面；空白時自動採用連往網際網路的介面與多線路設定的線路
+  wan_protect: true    # 拒絕外部主動連入；只放行規則、轉發、allowlist 與已啟用功能需要的連接埠
+  wan_share: true      # 讓內部網路共用對外位址上網（NAT）
+
+# ── 自動放行連接埠 ──────────────────────────────────
+# 啟用功能時，自動在主機的 firewalld、ufw、iptables 或 nftables 放行它需要的連接埠，停用時收回。
+# 你已替某個連接埠寫過規則時不會更改；DNS 只對內部網路放行，Syslog 只對 syslog.allow 放行。
+auto_open:
+  enabled: true
 
 # ── GPU 加速（NVIDIA、AMD、Intel，用於掃描封包樣本）──────────────
 # auto：實測比 CPU 快才使用；prefer：可用就使用，把 CPU 留給清洗；off：停用
@@ -55,7 +65,7 @@ feeds:
     # 預設使用 https://github.com/sapics/ip-location-db（公眾領域），備用為 https://iptoasn.com
     # country: {url: "https://...", backups: ["https://..."], interval: 24h}
     # asn: {url: "https://...", backups: ["https://..."], interval: 24h}
-  # 外部加密 DNS 的名單，供「強制 DNS」封鎖；啟用 dns_filter 且為 gateway 模式時才會下載。
+  # 外部加密 DNS 的名單，供「強制 DNS」封鎖；gateway 模式時才會下載。
   # 預設使用 https://github.com/dibdot/DoH-IP-blocklists（GPL-3.0）
   # resolvers:
   #   ipv4: {url: "https://...", backups: ["https://..."], interval: 24h}
@@ -100,7 +110,8 @@ analysis:
   retention_days: 180                 # 每小時統計的保存天數
   reports: [daily, weekly, monthly]   # 自動產生的報表；不需要時改為 []
 
-# ── DNS 過濾：由同一台主機上的 AdGuard Home 負責，本系統監看並提供操作 ──
+# ── DNS 過濾：由附帶的 AdGuard Home 執行，在管理介面開關與設定，這裡不必修改 ──
+# 只有想改用自行安裝的 AdGuard Home 時，才把 enabled 設為 true 並填寫以下內容；它的執行與更新由您自行負責。
 dns_filter:
   enabled: false
   url: "http://127.0.0.1:3000"

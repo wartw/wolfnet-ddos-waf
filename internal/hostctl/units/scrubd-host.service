@@ -1,0 +1,27 @@
+[Unit]
+Description=scrubd 主機維護：更新、重新開機與登入管制
+After=local-fs.target dbus.service
+
+[Service]
+ExecStart=@BIN@ host serve
+Restart=always
+RestartSec=5
+RuntimeDirectory=scrubd-host
+RuntimeDirectoryMode=0700
+StateDirectory=scrubd-host
+StateDirectoryMode=0700
+
+# 這個服務需要修改系統設定，因此保留 root 權限，但不能使用網路；
+# 下載與安裝由另外的 scrubd-update 執行
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ProtectHome=yes
+PrivateTmp=yes
+ProtectClock=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

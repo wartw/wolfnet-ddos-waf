@@ -21,9 +21,11 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -70,6 +72,8 @@ type Session struct {
 	Source  string    `json:"source"`
 	Started time.Time `json:"started"`
 	kill    func()
+	user    *user
+	target  *target
 }
 
 // Server 是堡壘機模組。
@@ -81,8 +85,7 @@ type Server struct {
 	events  *core.Events
 	log     *audit.Log
 	hostKey ssh.Signer
-	users   map[string]*user
-	targets map[string]*target
+	dir     atomic.Pointer[directory]
 	totp    *authn.TOTPVerifier
 	fails   *authn.Failures // 以來源 IP 與帳號分別計數
 
@@ -96,7 +99,7 @@ type Server struct {
 // New 建立堡壘機，載入金鑰並解析授權設定。
 func New(cfg config.Bastion, dataDir string, g *scrub.Guard, ev *core.Events, log *audit.Log) (*Server, error) {
 	s := &Server{cfg: cfg, dataDir: dataDir, recDir: filepath.Join(dataDir, "recordings"), guard: g, events: ev, log: log,
-		users: map[string]*user{}, targets: map[string]*target{}, totp: authn.NewTOTPVerifier(),
+		totp:    authn.NewTOTPVerifier(),
 		fails:   authn.NewFailures(cfg.MaxFailures, cfg.FailureWindow),
 		pending: map[netip.Addr]int{}, sessions: map[string]*Session{}}
 	if err := os.MkdirAll(s.recDir, 0o700); err != nil {
@@ -106,7 +109,34 @@ func New(cfg config.Bastion, dataDir string, g *scrub.Guard, ev *core.Events, lo
 	if s.hostKey, err = loadHostKey(filepath.Join(dataDir, "bastion_host_key")); err != nil {
 		return nil, fmt.Errorf("堡壘機主機金鑰：%w", err)
 	}
+	d, err := s.parse(cfg, nil)
+	if err != nil {
+		return nil, err
+	}
+	s.dir.Store(d)
+	return s, nil
+}
+
+// directory 是解析後的人員與目標。建立後不再更動，修改時整份換掉。
+type directory struct {
+	cfgUsers   map[string]config.BastionUser
+	cfgTargets []config.Target
+	users      map[string]*user
+	targets    map[string]*target
+}
+
+// parse 解析人員與目標。內容沒有改變的項目沿用 old 的同一個物件，才能分辨哪些工作階段受到影響。
+func (s *Server) parse(cfg config.Bastion, old *directory) (*directory, error) {
+	if old == nil {
+		old = &directory{}
+	}
+	d := &directory{cfgUsers: map[string]config.BastionUser{}, cfgTargets: cfg.Targets, users: map[string]*user{}, targets: map[string]*target{}}
 	for _, u := range cfg.Users {
+		d.cfgUsers[u.Name] = u
+		if was, ok := old.cfgUsers[u.Name]; ok && reflect.DeepEqual(was, u) {
+			d.users[u.Name] = old.users[u.Name]
+			continue
+		}
 		x := &user{name: u.Name, totp: u.TOTPSecret, password: u.PasswordHash, targets: map[string]bool{}}
 		for _, k := range u.AuthorizedKeys {
 			pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k))
@@ -119,9 +149,13 @@ func New(cfg config.Bastion, dataDir string, g *scrub.Guard, ev *core.Events, lo
 			x.targets[t] = true
 			x.all = x.all || t == "*"
 		}
-		s.users[u.Name] = x
+		d.users[u.Name] = x
 	}
 	for _, t := range cfg.Targets {
+		if was := old.targets[t.Name]; was != nil && was.Target == t { // 上傳新的金鑰時檔名也會改變
+			d.targets[t.Name] = was
+			continue
+		}
 		x := &target{Target: t}
 		if t.Protocol == "ssh" {
 			if err := config.CheckSecretFile(t.KeyFile); err != nil {
@@ -143,10 +177,34 @@ func New(cfg config.Bastion, dataDir string, g *scrub.Guard, ev *core.Events, lo
 				return nil, fmt.Errorf("目標 %s 的密碼：%w", t.Name, err)
 			}
 		}
-		s.targets[t.Name] = x
+		d.targets[t.Name] = x
 	}
-	return s, nil
+	return d, nil
 }
+
+// Reload 在執行中更換人員與目標。被移除或修改的人員與目標，進行中的工作階段會立即結束；其他人不受影響。
+func (s *Server) Reload(cfg config.Bastion) error {
+	d, err := s.parse(cfg, s.dir.Load())
+	if err != nil {
+		return err
+	}
+	s.mu.Lock() // 與 open 使用同一個鎖，不會有工作階段在更換的瞬間漏網
+	s.dir.Store(d)
+	var stale []*Session
+	for _, x := range s.sessions {
+		if d.users[x.User] != x.user || d.targets[x.Target] != x.target {
+			stale = append(stale, x)
+		}
+	}
+	s.mu.Unlock()
+	for _, x := range stale {
+		x.kill()
+	}
+	return nil
+}
+
+// current 判斷人員資料是否仍然有效；登入之後被移除或修改時為 false。
+func (s *Server) current(u *user) bool { return s.dir.Load().users[u.name] == u }
 
 // loadHostKey 讀取主機金鑰，第一次啟動時自動產生。
 func loadHostKey(path string) (ssh.Signer, error) {
@@ -250,7 +308,7 @@ func (s *Server) serverConfig(attempted *bool) *ssh.ServerConfig {
 		ServerVersion: "SSH-2.0-scrubd",
 		PublicKeyCallback: func(m ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
 			*attempted = true
-			u := s.users[m.User()]
+			u := s.dir.Load().users[m.User()]
 			if u == nil {
 				return nil, errAuth
 			}
@@ -263,7 +321,10 @@ func (s *Server) serverConfig(attempted *bool) *ssh.ServerConfig {
 		},
 		// 此時對方已證明持有私鑰，才進入第二道驗證。
 		VerifiedPublicKeyCallback: func(m ssh.ConnMetadata, _ ssh.PublicKey, p *ssh.Permissions, _ string) (*ssh.Permissions, error) {
-			u := s.users[p.Extensions["user"]]
+			u := s.dir.Load().users[p.Extensions["user"]]
+			if u == nil { // 登入途中被移除
+				return nil, errAuth
+			}
 			if u.totp == "" { // 只有在設定明確關閉 require_totp 時才可能發生
 				return p, nil
 			}
@@ -313,7 +374,10 @@ func (s *Server) serve(ctx context.Context, c net.Conn, src netip.Addr) {
 	}
 	defer conn.Close()
 	c.SetDeadline(time.Time{})
-	u := s.users[conn.Permissions.Extensions["user"]]
+	u := s.dir.Load().users[conn.Permissions.Extensions["user"]]
+	if u == nil { // 登入途中被移除
+		return
+	}
 	s.fails.Reset("ip:" + src.String())
 	s.fails.Reset("user:" + u.name)
 
@@ -331,6 +395,10 @@ func (s *Server) serve(ctx context.Context, c net.Conn, src netip.Addr) {
 	go ssh.DiscardRequests(reqs) // 不支援遠端轉送（-R），一律拒絕
 	slots := make(chan struct{}, maxChannels)
 	for nc := range chans {
+		if !s.current(u) { // 登入之後帳號被移除或修改，必須重新登入
+			nc.Reject(ssh.Prohibited, "帳號設定已經改變，請重新登入")
+			return
+		}
 		select {
 		case slots <- struct{}{}:
 		default:
@@ -391,7 +459,7 @@ func (s *Server) loginFailed(ctx context.Context, src netip.Addr) {
 // permitted 列出使用者可用的目標。
 func (s *Server) permitted(u *user) []string {
 	var out []string
-	for name := range s.targets {
+	for name := range s.dir.Load().targets {
 		if u.all || u.targets[name] {
 			out = append(out, name)
 		}
@@ -402,8 +470,8 @@ func (s *Server) permitted(u *user) []string {
 
 // lookup 取得使用者有權使用的目標；無權與不存在的回應相同。
 func (s *Server) lookup(u *user, name string) (*target, error) {
-	t := s.targets[name]
-	if t == nil || !(u.all || u.targets[name]) {
+	t := s.dir.Load().targets[name]
+	if t == nil || !s.current(u) || !(u.all || u.targets[name]) {
 		return nil, fmt.Errorf("沒有可用的目標 %q", name)
 	}
 	return t, nil
@@ -413,15 +481,21 @@ func (s *Server) lookup(u *user, name string) (*target, error) {
 func (s *Server) open(u *user, t *target, kind string, src netip.Addr, detail string, kill func()) (*Session, func(), error) {
 	id := make([]byte, 8)
 	rand.Read(id)
-	x := &Session{ID: hex.EncodeToString(id), User: u.name, Target: t.Name, Kind: kind, Source: src.String(), Started: time.Now(), kill: kill}
+	x := &Session{ID: hex.EncodeToString(id), User: u.name, Target: t.Name, Kind: kind, Source: src.String(), Started: time.Now(), kill: kill, user: u, target: t}
 	if err := s.log.Write(audit.Record{Actor: u.name, Action: "session.open." + kind, Object: t.Name, Source: x.Source,
 		Detail: strings.TrimSpace(x.ID + " " + detail)}); err != nil {
 		s.events.Add("alert", "bastion", "稽核無法寫入，拒絕連線：%v", err)
 		return nil, nil, errors.New("系統無法記錄稽核，已拒絕連線")
 	}
 	s.mu.Lock()
-	s.sessions[x.ID] = x
+	valid := s.current(u) && s.dir.Load().targets[t.Name] == t
+	if valid {
+		s.sessions[x.ID] = x
+	}
 	s.mu.Unlock()
+	if !valid { // 權限剛被修改
+		return nil, nil, errors.New("帳號或目標的設定已經改變，請重新登入")
+	}
 	return x, func() {
 		s.mu.Lock()
 		delete(s.sessions, x.ID)
@@ -467,7 +541,7 @@ type TargetInfo struct {
 // Targets 列出所有目標。
 func (s *Server) Targets() []TargetInfo {
 	out := []TargetInfo{}
-	for _, t := range s.cfg.Targets {
+	for _, t := range s.dir.Load().cfgTargets {
 		out = append(out, TargetInfo{t.Name, t.Address, t.Protocol, t.Protocol != "tcp" && !t.AllowForward})
 	}
 	return out

@@ -1,0 +1,20 @@
+[Unit]
+Description=scrubd 主機操作畫面（%I）
+After=systemd-user-sessions.service plymouth-quit-wait.service
+ConditionPathExists=/dev/%I
+ConditionPathExists=/etc/scrubd-host/lock.json
+Conflicts=rescue.service
+Before=rescue.service
+
+[Service]
+ExecStart=-@BIN@ console
+Restart=always
+RestartSec=1
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/%I
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+Environment=TERM=linux

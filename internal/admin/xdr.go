@@ -2,6 +2,7 @@ package admin
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"time"
@@ -59,6 +60,9 @@ func (s *Server) xdrRoutes(mux *http.ServeMux) {
 	// 通道設定包含聊天室與信箱等聯絡資訊，只開放給管理員。
 	admin("GET /api/notify", func(call) (any, error) { return s.d.Notify.List(), nil })
 	admin("POST /api/notify", s.saveChannel)
+	admin("GET /api/notify/limits", func(call) (any, error) { return s.d.Notify.Limits(), nil })
+	admin("POST /api/notify/limits", s.setNotifyLimits)
+	admin("GET /api/notify/history", func(call) (any, error) { return s.d.Notify.History(), nil })
 	admin("POST /api/notify/delete", s.deleteChannel)
 	admin("POST /api/notify/test", s.testChannel)
 }
@@ -333,6 +337,16 @@ func (s *Server) saveChannel(c call) (any, error) {
 		return nil, err
 	}
 	return ok, bad(s.audited(c, "notify.save", in.Name, in.Kind, func() error { return s.d.Notify.Save(in) }))
+}
+
+// setNotifyLimits 修改所有通道共用的通知閥值。
+func (s *Server) setNotifyLimits(c call) (any, error) {
+	var in notify.Limits
+	if err := httpx.Decode(c.r, &in); err != nil {
+		return nil, err
+	}
+	detail := fmt.Sprintf("同類合併 %d 分鐘、累積 %d 件、等級 %d 以上不受上限", in.RepeatMinutes, in.MinEvents, in.Urgent)
+	return ok, bad(s.audited(c, "notify.limits", "", detail, func() error { return s.d.Notify.SetLimits(in) }))
 }
 
 // deleteChannel 刪除通知通道。

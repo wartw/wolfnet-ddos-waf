@@ -13,7 +13,11 @@ readonly CONF=/etc/scrubd/scrubd.yaml
 readonly DATA=/var/lib/scrubd
 readonly UNIT=/etc/systemd/system/scrubd.service
 readonly WAN_UNIT=/etc/systemd/system/scrubd-wan.service   # 對外線路：固定 IP、DHCP 與 PPPoE
+readonly DNS_UNIT=/etc/systemd/system/scrubd-dns.service   # DNS 過濾：執行並更新 AdGuard Home
 readonly WAN_SYSCTL=/etc/sysctl.d/98-scrubd-wan.conf
+readonly HOST_UNIT=/etc/systemd/system/scrubd-host.service   # 主機維護：更新、重新開機與登入管制
+readonly HOST_LOCK=/etc/scrubd-host/lock.json                # 存在時代表主機已關閉登入
+readonly GUARD_SYSCTL=/etc/sysctl.d/97-scrubd-guard.conf
 readonly SYSCTL=/etc/sysctl.d/99-scrubd.conf
 readonly MODULES=/etc/modules-load.d/scrubd.conf
 readonly BACKUPS=/var/backups/scrubd
@@ -25,6 +29,7 @@ readonly GPU_UNIT=/etc/systemd/system/scrubd-gpu
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ACTION=install
 GATEWAY=0
+HOST_ONLY=0
 START=1
 UPDATE_DEPS=1
 USE_GPU=1
@@ -44,7 +49,8 @@ usage() {
 不加選項時會自動判斷：沒有安裝過就全新安裝，已安裝就升級並保留設定。
 
   --allow <IP 或網段>  加入允許名單，永遠不會被封鎖；可以重複使用（只在全新安裝時有效）
-  --gateway           當作清洗閘道：開啟封包轉送，並把 scrub.mode 設為 gateway
+  --gateway           當作清洗閘道，取代路由器（全新安裝的預設值）；升級時可用來改成閘道
+  --host              只保護這台主機，不轉送其他裝置的流量（只在全新安裝時有效）
   --no-start          只安裝，不啟動服務
   --no-deps-update    只補裝缺少的套件，不更新已安裝的套件
   --no-gpu            不安裝 GPU 加速服務（預設只在偵測到顯示卡時安裝）
@@ -78,6 +84,7 @@ parse_args() {
         valid_ip "$2" || die "--allow 的內容不是 IP 或網段：$2"
         ALLOW+=("$2"); shift ;;
       --gateway) GATEWAY=1 ;;
+      --host) HOST_ONLY=1 ;;
       --no-start) START=0 ;;
       --no-deps-update) UPDATE_DEPS=0 ;;
       --no-gpu) USE_GPU=0 ;;
@@ -89,6 +96,7 @@ parse_args() {
     esac
     shift
   done
+  ((!GATEWAY || !HOST_ONLY)) || die "--gateway 與 --host 只能選一個"
 }
 
 # detect_system 確認作業系統可用，並找出套件管理程式。
@@ -390,6 +398,33 @@ wan_sysctl() {
   sysctl -q -p "$WAN_SYSCTL" || warn "部分核心設定沒有生效，請檢查 $WAN_SYSCTL"
 }
 
+# guard_sysctl 設定抵擋 DoS 需要的核心選項。閘道與單機模式都適用，不影響轉送與路由。
+guard_sysctl() {
+  cat >"$GUARD_SYSCTL.new" <<'EOF'
+# scrubd DoS 防護需要的核心設定，由安裝腳本產生，升級時會更新；要調整時請另外建立編號較大的檔案。
+# SYN 洪水時不耗用連線佇列，並加大等待中的連線數。
+net.ipv4.tcp_syncookies = 1
+net.ipv4.tcp_max_syn_backlog = 8192
+net.core.somaxconn = 8192
+net.ipv4.tcp_synack_retries = 3
+# 途中設備不回報「封包過大」時，本機自己的連線會自動改用較小的封包。
+net.ipv4.tcp_mtu_probing = 1
+# 不回應廣播 ping，不接受由傳送端指定路徑的封包。
+net.ipv4.icmp_echo_ignore_broadcasts = 1
+net.ipv4.icmp_ignore_bogus_error_responses = 1
+net.ipv4.conf.all.accept_source_route = 0
+net.ipv4.conf.default.send_redirects = 0
+# 未完成的連線儘快釋放。核心還沒載入連線追蹤時會略過。
+net.netfilter.nf_conntrack_tcp_timeout_syn_recv = 30
+net.netfilter.nf_conntrack_tcp_timeout_syn_sent = 60
+EOF
+  chmod 644 "$GUARD_SYSCTL.new"
+  mv -f "$GUARD_SYSCTL.new" "$GUARD_SYSCTL"
+  # 連線追蹤的選項要先載入模組才存在。
+  modprobe nf_conntrack 2>/dev/null || true
+  sysctl -e -q -p "$GUARD_SYSCTL" || warn "部分核心設定沒有生效，請檢查 $GUARD_SYSCTL"
+}
+
 # dialed 判斷目前是否有 PPPoE 連線由線路服務維持。
 dialed() { compgen -G "$DATA/wan/pppoe-*.options" >/dev/null; }
 
@@ -401,6 +436,20 @@ start_wan() {
     return
   fi
   systemctl restart scrubd-wan || warn "線路服務沒有正常啟動，請執行 journalctl -u scrubd-wan 檢查"
+}
+
+# start_host 啟動主機維護服務，升級時換成新版。失敗不影響防護，因此只提醒。
+start_host() {
+  [[ -f $HOST_UNIT ]] || return 0
+  systemctl daemon-reload
+  systemctl restart scrubd-host || { warn "主機維護服務沒有正常啟動，請執行 journalctl -u scrubd-host 檢查"; return 0; }
+  # 已關閉登入的主機，操作畫面也要換成新版；沒有關閉登入時不會有執行中的畫面。
+  systemctl try-restart 'scrubd-console@*.service' || true
+}
+
+# start_dns 啟動 DNS 服務，或在換版後重新啟動；AdGuard Home 會一起重新啟動，DNS 中斷約一兩秒。
+start_dns() {
+  systemctl restart scrubd-dns || warn "DNS 服務沒有正常啟動，請執行 journalctl -u scrubd-dns 檢查"
 }
 
 # installed_version 顯示指定執行檔的版本號；無法執行時顯示空白。
@@ -436,12 +485,14 @@ backup_current() {
   if [[ -d /etc/scrubd ]]; then cp -a /etc/scrubd "$BACKUP/etc"; fi
   if [[ -f $UNIT ]]; then cp -a "$UNIT" "$BACKUP/scrubd.service"; fi
   if [[ -f $WAN_UNIT ]]; then cp -a "$WAN_UNIT" "$BACKUP/scrubd-wan.service"; fi
+  if [[ -f $HOST_UNIT ]]; then cp -a "$HOST_UNIT" "$BACKUP/scrubd-host.service"; fi
+  if [[ -f $DNS_UNIT ]]; then cp -a "$DNS_UNIT" "$BACKUP/scrubd-dns.service"; fi
   local f
-  for f in policy.json web.json engine.json sdwan.json qos.json; do
+  for f in policy.json web.json engine.json sdwan.json qos.json netguard.json; do
     if [[ -f $DATA/$f ]]; then cp -a "$DATA/$f" "$BACKUP/$f"; fi
   done
   # 代理的根憑證遺失時，所有主機都要重新註冊，因此一併備份。復原舊版時不還原這些資料，避免蓋掉新的案件與註冊。
-  for f in edr cases notify.json; do
+  for f in edr cases notify.json notify-limits.json; do
     if [[ -e $DATA/$f ]]; then cp -a "$DATA/$f" "$BACKUP/$f"; fi
   done
   info "已備份到 $BACKUP"
@@ -456,19 +507,31 @@ rollback() {
   systemctl stop scrubd || true
   cp -a "$BACKUP/scrubd" "$BIN.old" && mv -f "$BIN.old" "$BIN"
   if [[ -f $BACKUP/scrubd.service ]]; then cp -a "$BACKUP/scrubd.service" "$UNIT"; fi
+  if [[ -f $HOST_UNIT && ! -f $BACKUP/scrubd-host.service ]]; then # 原本的版本沒有主機維護服務
+    systemctl disable --now scrubd-host 2>/dev/null || true
+    rm -f -- "$HOST_UNIT" /etc/systemd/system/scrubd-update@.service /etc/systemd/system/scrubd-console@.service
+  fi
   if [[ -f $BACKUP/scrubd-wan.service ]]; then
     cp -a "$BACKUP/scrubd-wan.service" "$WAN_UNIT"
   elif [[ -f $WAN_UNIT ]]; then # 原本的版本沒有線路服務
     systemctl disable --now scrubd-wan 2>/dev/null || true
     rm -f -- "$WAN_UNIT"
   fi
+  if [[ -f $BACKUP/scrubd-dns.service ]]; then
+    cp -a "$BACKUP/scrubd-dns.service" "$DNS_UNIT"
+  elif [[ -f $DNS_UNIT ]]; then # 原本的版本沒有 DNS 服務
+    systemctl disable --now scrubd-dns 2>/dev/null || true
+    rm -f -- "$DNS_UNIT"
+  fi
   local f
-  for f in policy.json web.json engine.json sdwan.json qos.json; do
+  for f in policy.json web.json engine.json sdwan.json qos.json netguard.json; do
     if [[ -f $BACKUP/$f ]]; then cp -a "$BACKUP/$f" "$DATA/$f"; fi
   done
   systemctl daemon-reload
   if ((WAS_ACTIVE)); then
+    start_host
     if [[ -f $WAN_UNIT ]]; then start_wan; fi
+    if [[ -f $DNS_UNIT ]]; then start_dns; fi
     systemctl restart scrubd || true
     if healthy; then warn "已恢復原本的版本並重新啟動"; else warn "原本的版本也無法啟動，請執行 journalctl -u scrubd 檢查"; fi
   fi
@@ -537,16 +600,25 @@ ssh_client() {
   done
 }
 
-# ask_allow 沒有指定允許名單時，詢問是否加入目前連線的 IP，避免管理者把自己擋在外面。
+# ask_allow 沒有指定允許名單時，加入目前連線的 IP。
+# 閘道會拒絕外部主動連入，沒有加入時，管理者可能再也無法從外部登入；因此無法詢問時也會自動加入。
 ask_allow() {
   ((${#ALLOW[@]} == 0)) || return 0
-  local ip answer
+  local ip answer=""
   ip=$(ssh_client)
-  if [[ -n $ip ]] && valid_ip "$ip" && [[ -t 0 ]]; then
-    read -r -p "把你目前的連線來源 $ip 加入允許名單？[Y/n] " answer
-    if [[ ! $answer =~ ^[Nn] ]]; then ALLOW+=("$ip"); return 0; fi
+  if [[ -n $ip ]] && valid_ip "$ip"; then
+    if [[ -t 0 ]]; then read -r -p "把你目前的連線來源 $ip 加入允許名單？[Y/n] " answer; fi
+    if [[ ! $answer =~ ^[Nn] ]]; then
+      ALLOW+=("$ip")
+      info "已把目前的連線來源 $ip 加入允許名單，可以在管理介面的「系統設定」修改"
+      return 0
+    fi
   fi
-  warn "允許名單是空的。啟用阻擋前，請先在 $CONF 的 scrub.allowlist 填入管理用 IP"
+  if ((HOST_ONLY)); then
+    warn "允許名單是空的。關閉觀察模式前，請先在管理介面的「系統設定」加入管理用 IP"
+  else
+    warn "允許名單是空的。閘道會拒絕外部主動連入，之後只能從內部網路或主機的螢幕登入；要從外部管理請加上 --allow <你的 IP>"
+  fi
 }
 
 # create_config 建立設定檔，並填入允許名單與執行模式。
@@ -561,6 +633,10 @@ create_config() {
     done)
     sed -i "s|^  allowlist: \[\]|  allowlist: [${list%, }]|" "$CONF"
     grep -qF "allowlist: [${list%, }]" "$CONF" || die "無法寫入允許名單，請手動編輯 $CONF"
+  fi
+  if ((HOST_ONLY)); then
+    sed -i 's/^  mode: gateway\b/  mode: host/' "$CONF"
+    grep -q '^  mode: host' "$CONF" || die "無法改為只保護本機，請手動把 $CONF 的 scrub.mode 改為 host"
   fi
 }
 
@@ -596,10 +672,10 @@ link_command() {
 # notes 依主機環境提醒需要自行確認的事項。
 notes() {
   if systemctl is-active --quiet firewalld 2>/dev/null; then
-    warn "firewalld 正在執行。對外服務（例如堡壘機 2222）與轉送流量也要在 firewalld 放行，做法見說明書"
+    info "firewalld 正在執行。啟用的功能會自動放行所需的連接埠；當閘道時，內部網路上網的流量也會自動放行"
   fi
   if have ufw && ufw status 2>/dev/null | grep -q '^Status: active'; then
-    warn "ufw 正在執行。對外服務與轉送流量也要在 ufw 放行，做法見說明書"
+    info "ufw 正在執行。啟用的功能會自動放行所需的連接埠；當閘道時，內部網路上網的流量也會自動放行"
   fi
   if ! timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -q yes; then
     warn "系統時間尚未完成校時。誤差超過 30 秒時，動態碼會無法登入"
@@ -623,15 +699,20 @@ do_check() {
 
 # do_uninstall 移除程式與服務，保留設定與記錄。
 do_uninstall() {
-  systemctl stop scrubd scrubd-wan 2>/dev/null || true
+  [[ ! -f $HOST_LOCK ]] || die "主機已關閉登入。請先在主機螢幕的操作畫面選擇「恢復主機登入」，再移除本系統，否則將無法管理這台主機"
+  if [[ -f $HOST_UNIT && -x $BIN ]]; then "$BIN" host remove; fi
+  systemctl stop scrubd scrubd-wan scrubd-dns 2>/dev/null || true
+  # 服務正常停止時已經收回放行；這裡處理異常結束的殘留。舊版沒有這個指令，失敗可以忽略。
+  if [[ -x $BIN ]]; then "$BIN" ports-clear 2>/dev/null || true; fi
   if [[ -f $UNIT && -x $BIN ]]; then "$BIN" service uninstall >/dev/null; fi
   remove_gpu
-  rm -f -- "$UNIT" "$WAN_UNIT" "$WAN_SYSCTL" "$BIN" "$AGENTS"/scrubd-agent-*
+  rm -f -- "$UNIT" "$WAN_UNIT" "$DNS_UNIT" "$WAN_SYSCTL" "$GUARD_SYSCTL" "$BIN" "$AGENTS"/scrubd-agent-*
   rmdir "$AGENTS" "${AGENTS%/*}" 2>/dev/null || true
   if [[ $(readlink "$LINK" 2>/dev/null) == "$BIN" ]]; then rm -f -- "$LINK"; fi
   systemctl daemon-reload
   if have nft && nft list table inet scrubd >/dev/null 2>&1; then nft delete table inet scrubd; fi
   if have nft && nft list table inet scrubd_wan >/dev/null 2>&1; then nft delete table inet scrubd_wan; fi
+  if have nft && nft list table inet scrubd_guard >/dev/null 2>&1; then nft delete table inet scrubd_guard; fi
   # 服務正常停止時會自行清除 QoS；這裡處理異常結束的殘留。先移除規則表，流量才不會送往已移除的介面。
   if have nft && nft list table inet scrubd_qos >/dev/null 2>&1; then nft delete table inet scrubd_qos; fi
   local dev
@@ -642,7 +723,7 @@ do_uninstall() {
 
 # up_to_date 判斷程式、服務與設定是否都已是這份版本，不需要再換。
 up_to_date() {
-  [[ -f $BIN && -f $UNIT && -f $WAN_UNIT && -f $CONF ]] || return 1
+  [[ -f $BIN && -f $UNIT && -f $WAN_UNIT && -f $DNS_UNIT && -f $HOST_UNIT && -f $CONF ]] || return 1
   [[ $(sha256sum "$BIN" | cut -d' ' -f1) == "$PAYLOAD_SUM" ]] || return 1
   if ((GATEWAY)); then [[ -f $SYSCTL ]] && grep -q '^  mode: gateway' "$CONF"; fi
 }
@@ -693,28 +774,40 @@ do_install() {
   mv -f "$NEWBIN" "$BIN"
   install_agents
   local fresh=0
-  if [[ ! -f $CONF ]]; then create_config; fresh=1; fi
+  if [[ ! -f $CONF ]]; then
+    create_config
+    fresh=1
+    # 全新安裝預設取代路由器；升級時維持原本的模式。
+    if ((!HOST_ONLY)); then GATEWAY=1; fi
+  fi
   if ((GATEWAY)); then enable_gateway; fi
   link_command
   "$BIN" check >/dev/null
   install_unit
   wan_sysctl
+  guard_sysctl
   # 升級時維持原本的狀態：管理者刻意停用的服務不擅自啟動。
   if ((START)) && ((!had_unit || WAS_ACTIVE)); then
     info "啟動服務"
     start_wan
+    start_dns
     systemctl restart scrubd
     if ! healthy; then
       journalctl -u scrubd -n 20 --no-pager >&2 || true
       die "服務沒有正常啟動，請看上方的記錄"
     fi
     info "scrubd $NEW_VER 已正常執行"
+    start_host
   else
     info "已安裝 scrubd $NEW_VER，服務尚未啟動。啟動請執行：sudo systemctl start scrubd"
   fi
   SWAPPED=0
   install_gpu
   notes
+  if [[ ! -f $HOST_LOCK ]]; then
+    info "系統會在每天 03:30 自動更新套件與核心；換用新核心前會先請你確認。時間與開關在「系統 → 主機維護」"
+    info "root 與其他帳號目前仍可登入。確認能直接開啟管理介面後，請到「系統 → 主機維護」關閉主機登入"
+  fi
   if ((fresh)); then
     echo
     echo "接下來在自己的電腦執行下列指令，再用瀏覽器開啟 https://127.0.0.1:9443 ："

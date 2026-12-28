@@ -47,9 +47,7 @@ func TestXDRRoles(t *testing.T) {
 		if role == "" {
 			return nil
 		}
-		w := httptest.NewRecorder()
-		s.sess.Create(w, config.AdminUser{Name: role, Role: role}, "127.0.0.1")
-		return w.Result().Cookies()[0]
+		return session(s, role)
 	}
 	req := func(ck *http.Cookie, method, path string) int {
 		r := httptest.NewRequest(method, "https://x/api/"+path, bytes.NewReader([]byte("{}")))
@@ -62,7 +60,7 @@ func TestXDRRoles(t *testing.T) {
 		return w.Code
 	}
 	duty := []string{"GET cases", "GET cases/C1", "POST cases/update", "POST cases/block", "GET cases/settings", "POST cases/mutes", "POST cases/mutes/delete", "GET hosts", "GET hosts/x", "POST hosts/isolate", "POST hosts/kill"}
-	admin := []string{"POST cases/settings", "POST hosts/token", "POST hosts/remove", "POST hosts/settings", "GET notify", "POST notify", "POST notify/delete", "POST notify/test", "POST blocks", "POST analysis/run"}
+	admin := []string{"POST cases/settings", "POST hosts/token", "POST hosts/remove", "POST hosts/settings", "GET notify", "POST notify", "POST notify/delete", "POST notify/test", "GET notify/limits", "POST notify/limits", "GET notify/history", "POST blocks", "POST analysis/run"}
 	for role, lvl := range map[string]int{"": -1, "viewer": 0, "unknown": 0, "analyst": 1, "admin": 2} {
 		ck := cookie(role)
 		for need, list := range map[int][]string{1: duty, 2: admin} {
