@@ -26,4 +26,9 @@ sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify <檔案> --repo wartw/wolfnet-ddos-waf
 ```
 
+### 原始碼與授權
+
+- scrubd（AGPL-3.0，另有商業授權）：`scrubd-@VERSION@.tar.gz`，包含製作 DEB 與安裝光碟的腳本。
+- 安裝光碟內的其他程式（Linux 核心、Suricata 等，各有自己的授權）：`scrubd-@VERSION@-sources*.tar`，版本與光碟內的執行檔相同。只在需要查看或修改原始碼時下載，安裝時不需要。
+
 安裝光碟由 Ubuntu 24.04 套件庫的套件組成，清單與版本見 `*.packages.txt`；本專案與 Canonical 無關，也未獲其認可。

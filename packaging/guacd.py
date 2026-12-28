@@ -139,4 +139,5 @@ def main(arch, out):
     print(f"{out}：{len(keep)} 個檔案，{os.path.getsize(out) >> 20} MB")
 
 
-main(sys.argv[1], sys.argv[2])
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2])
