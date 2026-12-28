@@ -9,7 +9,10 @@ ok() { local what=$1; shift; "$@" || { echo "::error::$what"; return 1; }; echo 
 
 echo "== 安裝"
 case $1 in
-  *.deb) apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y "$1" >/tmp/install.log 2>&1 || { tail -n 60 /tmp/install.log; exit 1; } ;;
+  *.deb) apt-get update -qq
+    # Debian 12 的 Suricata 只在官方 backports
+    if grep -q bookworm /etc/os-release; then set -- "$1" -t bookworm-backports; fi
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" >/tmp/install.log 2>&1 || { tail -n 60 /tmp/install.log; exit 1; } ;;
   *) mkdir /tmp/x; tar xzf "$1" -C /tmp/x; /tmp/x/scrubd/install.sh </dev/null >/tmp/install.log 2>&1 || { tail -n 60 /tmp/install.log; exit 1; } ;;
 esac
 grep -E '==>|警告' /tmp/install.log

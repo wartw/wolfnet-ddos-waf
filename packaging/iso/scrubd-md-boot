@@ -1,0 +1,15 @@
+#!/bin/sh
+# 等硬碟偵測 10 秒，再啟動仍未啟動的陣列，直到 /boot 掛載完成；最多一分鐘。
+i=0
+while [ "$i" -lt 60 ]; do
+  if mountpoint -q /boot; then exit 0; fi
+  if [ "$i" -ge 10 ]; then
+    for state in /sys/block/md*/md/array_state; do
+      [ "$(cat "$state" 2>/dev/null)" = inactive ] || continue
+      dev=${state#/sys/block/}
+      mdadm --run "/dev/${dev%%/*}" || true
+    done
+  fi
+  sleep 1
+  i=$((i + 1))
+done

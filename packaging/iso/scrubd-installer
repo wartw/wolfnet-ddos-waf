@@ -465,6 +465,7 @@ configure_target() {
   fi
   if ((${#DISKS[@]} > 1)); then
     { echo "HOMEHOST <system>"; echo "MAILADDR root"; mdadm --detail --scan; } >"$T/etc/mdadm/mdadm.conf"
+    systemctl --root="$T" enable scrubd-md-boot.service
   fi
   # 每台主機各自產生識別碼。
   systemd-machine-id-setup --root="$T"
@@ -627,7 +628,7 @@ wizard() {
 
 DISKS=() LAYOUT="" NIC="" LAN_NIC="" LAN="" ADDR="" GATEWAY="" DNS="" ALLOW="" NETPLAN="" HOST=scrubd PASSWORD=""
 while :; do
-  choice=$(ui --title "$(t '安裝 scrubd' 'Install scrubd')" --no-cancel --ok-label "$(t 選擇 Select)" \
+  choice=$(ui --title "$(t '安裝 scrubd' 'Install scrubd')" --no-cancel --no-tags --ok-label "$(t 選擇 Select)" \
     --menu "$(t 'DDoS 清洗、防火牆與堡壘機系統' 'DDoS scrubbing, firewall and bastion host')" 13 60 4 \
     install "$(t 安裝到這台主機 'Install on this host')" \
     shell "$(t '開啟命令列（進階）' 'Open a shell (advanced)')" \

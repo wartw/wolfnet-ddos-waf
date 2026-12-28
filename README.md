@@ -39,6 +39,8 @@
 
 ```sh
 sudo apt install ./scrubd_<版本>_amd64.deb
+# Debian 12 的 Suricata 在官方 backports，啟用後改用：
+# sudo apt install -t bookworm-backports ./scrubd_<版本>_amd64.deb
 sudo cat /etc/scrubd/initial-login.txt     # 首次登入的密碼與動態碼，保存後請刪除
 sudo scrubd-setup --gateway                # 選填：當作清洗閘道
 ```

@@ -39,21 +39,14 @@ home_net() {
   } | sort -u | paste -sd,
 }
 
-# write_config 產生設定檔到指定目錄。以發行版的設定為底，再覆寫本系統需要的部分。
-write_config() {
-  local dir=$1 f iface id=99
-  # run-as 會要求以 root 啟動再切換帳號；這裡由 systemd 直接以低權限帳號執行，因此移除。
-  awk '/^run-as:/ { skip = 1; next } /^[^ #]/ { skip = 0 } !skip' /etc/suricata/suricata.yaml >"$dir/base.yaml"
-  for f in classification.config reference.config threshold.config; do
-    if [[ -f /etc/suricata/$f ]]; then cat "/etc/suricata/$f" >"$dir/$f"; else : >"$dir/$f"; fi
-  done
-  {
-    printf '%%YAML 1.1\n---\ninclude: %s/base.yaml\n' "$RUN"
-    printf 'vars:\n  address-groups:\n    HOME_NET: "[%s]"\n    EXTERNAL_NET: "!$HOME_NET"\n' "$(home_net)"
-    for f in HTTP_SERVERS SMTP_SERVERS SQL_SERVERS DNS_SERVERS TELNET_SERVERS DC_SERVERS DNP3_SERVER DNP3_CLIENT \
-      MODBUS_CLIENT MODBUS_SERVER ENIP_CLIENT ENIP_SERVER; do printf '    %s: "$HOME_NET"\n' "$f"; done
-    printf '    AIM_SERVERS: "$EXTERNAL_NET"\n'
-    cat <<'EOF'
+# write_vars 輸出規則用到的位址與連接埠變數。規則引用未定義的變數時會被停用，所以要列齊。
+write_vars() {
+  local f
+  printf 'vars:\n  address-groups:\n    HOME_NET: "[%s]"\n    EXTERNAL_NET: "!$HOME_NET"\n' "$(home_net)"
+  for f in HTTP_SERVERS SMTP_SERVERS SQL_SERVERS DNS_SERVERS TELNET_SERVERS DC_SERVERS DNP3_SERVER DNP3_CLIENT \
+    MODBUS_CLIENT MODBUS_SERVER ENIP_CLIENT ENIP_SERVER; do printf '    %s: "$HOME_NET"\n' "$f"; done
+  printf '    AIM_SERVERS: "$EXTERNAL_NET"\n'
+  cat <<'EOF'
   port-groups:
     HTTP_PORTS: "80"
     SHELLCODE_PORTS: "!80"
@@ -68,6 +61,19 @@ write_config() {
     TEREDO_PORTS: 3544
     SIP_PORTS: "[5060, 5061]"
 EOF
+}
+
+# write_config 產生設定檔到指定目錄。以發行版的設定為底，再覆寫本系統需要的部分。
+write_config() {
+  local dir=$1 f iface id=99
+  # run-as 會要求以 root 啟動再切換帳號；這裡由 systemd 直接以低權限帳號執行，因此移除。
+  awk '/^run-as:/ { skip = 1; next } /^[^ #]/ { skip = 0 } !skip' /etc/suricata/suricata.yaml >"$dir/base.yaml"
+  for f in classification.config reference.config threshold.config; do
+    if [[ -f /etc/suricata/$f ]]; then cat "/etc/suricata/$f" >"$dir/$f"; else : >"$dir/$f"; fi
+  done
+  {
+    printf '%%YAML 1.1\n---\ninclude: %s/base.yaml\n' "$RUN"
+    write_vars
     printf 'default-rule-path: %s\nrule-files:\n  - suricata.rules\n' "${RULES%/*}"
     printf 'classification-file: %s/classification.config\nreference-config-file: %s/reference.config\nthreshold-file: %s/threshold.config\n' "$RUN" "$RUN" "$RUN"
     printf 'default-log-dir: %s\n' "${EVE%/*}"
@@ -135,11 +141,13 @@ refresh() {
 # update_rules 下載 ET Open 免費規則；由低權限的 scrubd-suricata-rules 服務執行。主要來源失敗時改用備用來源。
 update_rules() {
   local host version n
+  # suricata-update 會停用變數未定義的規則，因此給它同一組變數。
+  { printf '%%YAML 1.1\n---\n'; write_vars; } >"$STATE/vars.yaml"
   version=$(suricata -V | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
   for host in rules.emergingthreats.net rules.emergingthreatspro.com; do
     rm -rf -- "$STATE/new"
     # suricata-update 下載失敗時仍可能回報成功，因此一律以規則數量判斷。
-    suricata-update update --quiet --no-test --no-reload --data-dir "$STATE" --output "$STATE/new" --suricata-conf /dev/null \
+    suricata-update update --quiet --no-test --no-reload --data-dir "$STATE" --output "$STATE/new" --suricata-conf "$STATE/vars.yaml" \
       --disable-conf /dev/null --enable-conf /dev/null --modify-conf /dev/null --drop-conf /dev/null \
       --url "https://$host/open/suricata-$version/emerging.rules.tar.gz" || true
     n=$(grep -cs '^alert ' "$STATE/new/suricata.rules" || true)

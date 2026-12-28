@@ -14,6 +14,7 @@ import os
 import pathlib
 import re
 import shutil
+import socket
 import ssl
 import struct
 import subprocess
@@ -110,6 +111,22 @@ class VM:
         """擷取虛擬螢幕（不是序列埠）的畫面。"""
         ppm = OUT / f"{self.tag}-{name}.ppm"
         self.hmp(f"screendump {ppm}")
+
+    def wait_sync(self, timeout=1500):
+        """等磁碟陣列第一次同步完成：硬碟連續一分鐘幾乎沒有寫入。RAID 5 在這之前還沒有容錯能力。"""
+        end, last, quiet = time.time() + timeout, None, 0
+        while time.time() < end and quiet < 3:
+            s = socket.socket(socket.AF_UNIX)
+            s.connect(str(self.monitor))
+            s.sendall(b"info blockstats\n")
+            time.sleep(1)
+            total = sum(map(int, re.findall(rb"wr_bytes=(\d+)", s.recv(1 << 20))))
+            s.close()
+            quiet = quiet + 1 if last is not None and total - last < 20 << 20 else 0
+            last = total
+            if not self.pump(20):
+                sys.exit("虛擬機意外結束")
+        print("== 陣列同步完成" if quiet >= 3 else "== 等不到陣列同步完成")
 
     def stop(self):
         self.hmp("quit")
@@ -238,6 +255,8 @@ def main():
         check_web(vm, secret)
         vm.pump(5)
         vm.shot("console")
+        if args.disks > 1:
+            vm.wait_sync()
         vm.hmp("system_powerdown")
         end = time.time() + 120 * SLOW
         while time.time() < end and vm.pump(2):

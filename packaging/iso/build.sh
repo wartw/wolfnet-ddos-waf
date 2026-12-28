@@ -99,6 +99,8 @@ echo Asia/Taipei >"$ROOT/etc/timezone"
 # 專用主機預設為閘道模式；Suricata 由 scrubd 的服務執行，不用發行版的服務。
 in_root "$ROOT" systemctl disable suricata.service
 install -D -m 644 "$HERE/firstboot-gateway.conf" "$ROOT/etc/systemd/system/scrubd-firstboot.service.d/gateway.conf"
+install -D -m 755 "$HERE/scrubd-md-boot" "$ROOT/usr/local/sbin/scrubd-md-boot"
+install -m 644 "$HERE/scrubd-md-boot.service" "$ROOT/etc/systemd/system/scrubd-md-boot.service"
 # 系統沒有任何可以登入的帳號，也沒有 SSH，只能從 WEB 管理介面操作。
 in_root "$ROOT" passwd -l root
 cat >"$ROOT/etc/issue" <<'EOF'

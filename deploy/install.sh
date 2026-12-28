@@ -410,13 +410,26 @@ ids_in_use() {
   return 1
 }
 
+# ids_backports 從官方 backports 安裝：Debian 12 已把 Suricata 移到那裡。
+# backports 的優先序較低，啟用後不會影響其他套件。
+ids_backports() {
+  local name
+  name=$(. /etc/os-release && [[ $ID == debian ]] && echo "$VERSION_CODENAME") || return 1
+  if [[ $(apt-cache policy) != *"n=$name-backports"* ]]; then
+    echo "deb http://deb.debian.org/debian $name-backports main" >/etc/apt/sources.list.d/scrubd-backports.list
+    APT_READY=0
+  fi
+  pkg_install -t "$name-backports" suricata suricata-update
+}
+
 # ids_package 安裝 Suricata。RHEL 系列的套件在 EPEL，需要先啟用這個套件庫。
 ids_package() {
   if have suricata && have suricata-update; then return 0; fi
   [[ -n $PM ]] || return 1
   info "安裝 Suricata"
   case $PM in
-    apt-get | zypper) pkg_install suricata suricata-update || pkg_install suricata ;;
+    apt-get) pkg_install suricata suricata-update || ids_backports ;;
+    zypper) pkg_install suricata suricata-update || pkg_install suricata ;;
     dnf | yum) pkg_install epel-release && pkg_install suricata ;;
     *) return 1 ;;
   esac >/dev/null 2>&1 || true
