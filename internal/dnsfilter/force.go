@@ -96,6 +96,9 @@ func (c *Client) syncForced(ctx context.Context) error {
 
 // Ready 在啟用強制 DNS 之前確認 AdGuard Home 真的能回答內部裝置的查詢；否則一套用就會全部斷線。
 func (c *Client) Ready(ctx context.Context) error {
+	if !c.Enabled() {
+		return errors.New("請先啟用 DNS 過濾，再啟用強制 DNS")
+	}
 	var s status
 	if err := c.do(ctx, "status", nil, &s); err != nil {
 		return fmt.Errorf("強制 DNS 需要 AdGuard Home 正常運作：%w", err)
@@ -107,6 +110,9 @@ func (c *Client) Ready(ctx context.Context) error {
 		return fmt.Errorf("AdGuard Home 的 DNS 連接埠是 %d，但設定檔的 dns_filter.dns_port 是 %d，請改成一致", s.Port, c.cfg.DNSPort)
 	}
 	if len(s.Addrs) > 0 && !slices.ContainsFunc(s.Addrs, reachable) {
+		if c.managed != nil {
+			return errors.New("沒有找到內部網路介面，DNS 目前只回答本機。請先確認內網介面已設定 IP")
+		}
 		return errors.New("AdGuard Home 只在本機位址回答 DNS，內部裝置連不到；請把它的 DNS 監聽介面改為內部網路介面或所有介面")
 	}
 	return nil

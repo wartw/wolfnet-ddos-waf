@@ -13,6 +13,7 @@ readonly CONF=/etc/scrubd/scrubd.yaml
 readonly DATA=/var/lib/scrubd
 readonly UNIT=/etc/systemd/system/scrubd.service
 readonly WAN_UNIT=/etc/systemd/system/scrubd-wan.service   # 對外線路：固定 IP、DHCP 與 PPPoE
+readonly DNS_UNIT=/etc/systemd/system/scrubd-dns.service   # DNS 過濾：執行並更新 AdGuard Home
 readonly WAN_SYSCTL=/etc/sysctl.d/98-scrubd-wan.conf
 readonly GUARD_SYSCTL=/etc/sysctl.d/97-scrubd-guard.conf
 readonly SYSCTL=/etc/sysctl.d/99-scrubd.conf
@@ -591,6 +592,11 @@ start_wan() {
   systemctl restart scrubd-wan || warn "線路服務沒有正常啟動，請執行 journalctl -u scrubd-wan 檢查"
 }
 
+# start_dns 啟動 DNS 服務，或在換版後重新啟動；AdGuard Home 會一起重新啟動，DNS 中斷約一兩秒。
+start_dns() {
+  systemctl restart scrubd-dns || warn "DNS 服務沒有正常啟動，請執行 journalctl -u scrubd-dns 檢查"
+}
+
 # installed_version 顯示指定執行檔的版本號；無法執行時顯示空白。
 installed_version() { "$1" version 2>/dev/null | awk '{print $2}' || true; }
 
@@ -624,6 +630,7 @@ backup_current() {
   if [[ -d /etc/scrubd ]]; then cp -a /etc/scrubd "$BACKUP/etc"; fi
   if [[ -f $UNIT ]]; then cp -a "$UNIT" "$BACKUP/scrubd.service"; fi
   if [[ -f $WAN_UNIT ]]; then cp -a "$WAN_UNIT" "$BACKUP/scrubd-wan.service"; fi
+  if [[ -f $DNS_UNIT ]]; then cp -a "$DNS_UNIT" "$BACKUP/scrubd-dns.service"; fi
   local f
   for f in policy.json web.json engine.json sdwan.json qos.json netguard.json; do
     if [[ -f $DATA/$f ]]; then cp -a "$DATA/$f" "$BACKUP/$f"; fi
@@ -650,6 +657,12 @@ rollback() {
     systemctl disable --now scrubd-wan 2>/dev/null || true
     rm -f -- "$WAN_UNIT"
   fi
+  if [[ -f $BACKUP/scrubd-dns.service ]]; then
+    cp -a "$BACKUP/scrubd-dns.service" "$DNS_UNIT"
+  elif [[ -f $DNS_UNIT ]]; then # 原本的版本沒有 DNS 服務
+    systemctl disable --now scrubd-dns 2>/dev/null || true
+    rm -f -- "$DNS_UNIT"
+  fi
   local f
   for f in policy.json web.json engine.json sdwan.json qos.json netguard.json; do
     if [[ -f $BACKUP/$f ]]; then cp -a "$BACKUP/$f" "$DATA/$f"; fi
@@ -657,6 +670,7 @@ rollback() {
   systemctl daemon-reload
   if ((WAS_ACTIVE)); then
     if [[ -f $WAN_UNIT ]]; then start_wan; fi
+    if [[ -f $DNS_UNIT ]]; then start_dns; fi
     systemctl restart scrubd || true
     if healthy; then warn "已恢復原本的版本並重新啟動"; else warn "原本的版本也無法啟動，請執行 journalctl -u scrubd 檢查"; fi
   fi
@@ -831,14 +845,14 @@ do_check() {
 
 # do_uninstall 移除程式與服務，保留設定與記錄。
 do_uninstall() {
-  systemctl stop scrubd scrubd-wan 2>/dev/null || true
+  systemctl stop scrubd scrubd-wan scrubd-dns 2>/dev/null || true
   # 服務正常停止時已經收回放行；這裡處理異常結束的殘留。舊版沒有這個指令，失敗可以忽略。
   if [[ -x $BIN ]]; then "$BIN" ports-clear 2>/dev/null || true; fi
   if [[ -f $UNIT && -x $BIN ]]; then "$BIN" service uninstall >/dev/null; fi
   remove_gpu
   remove_ids
   remove_rdp
-  rm -f -- "$UNIT" "$WAN_UNIT" "$WAN_SYSCTL" "$GUARD_SYSCTL" "$BIN" "$AGENTS"/scrubd-agent-*
+  rm -f -- "$UNIT" "$WAN_UNIT" "$DNS_UNIT" "$WAN_SYSCTL" "$GUARD_SYSCTL" "$BIN" "$AGENTS"/scrubd-agent-*
   rmdir "$AGENTS" "${AGENTS%/*}" 2>/dev/null || true
   if [[ $(readlink "$LINK" 2>/dev/null) == "$BIN" ]]; then rm -f -- "$LINK"; fi
   systemctl daemon-reload
@@ -855,7 +869,7 @@ do_uninstall() {
 
 # up_to_date 判斷程式、服務與設定是否都已是這份版本，不需要再換。
 up_to_date() {
-  [[ -f $BIN && -f $UNIT && -f $WAN_UNIT && -f $CONF ]] || return 1
+  [[ -f $BIN && -f $UNIT && -f $WAN_UNIT && -f $DNS_UNIT && -f $CONF ]] || return 1
   [[ $(sha256sum "$BIN" | cut -d' ' -f1) == "$PAYLOAD_SUM" ]] || return 1
   if ((GATEWAY)); then [[ -f $SYSCTL ]] && grep -q '^  mode: gateway' "$CONF"; fi
 }
@@ -931,6 +945,7 @@ do_install() {
   if ((START)) && ((!had_unit || WAS_ACTIVE)); then
     info "啟動服務"
     start_wan
+    start_dns
     systemctl restart scrubd
     if ! healthy; then
       journalctl -u scrubd -n 20 --no-pager >&2 || true

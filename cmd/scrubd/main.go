@@ -110,6 +110,8 @@ func dispatch(cmd, path string, args []string) error {
 		return run(path)
 	case "wan":
 		return runWAN(path)
+	case "dns":
+		return runDNS()
 	case "service":
 		return control(path, args)
 	case "kernel-setup": // 由系統服務在啟動前以完整權限執行
@@ -378,7 +380,7 @@ func control(path string, args []string) error {
 	if err := service.Control(s, action); err != nil {
 		return err
 	}
-	if err := controlWAN(path, action); err != nil {
+	if err := errors.Join(controlWAN(path, action), controlDNS(action)); err != nil {
 		return err
 	}
 	fmt.Println("完成")

@@ -7,13 +7,13 @@ import (
 
 // TestEdgeOf 確認對外介面的判斷：雙網卡時外部一律擋下，單一網卡時保留直接相連的內部網段。
 func TestEdgeOf(t *testing.T) {
-	lan, wan := iface{"lan0", nets("10.0.0.0/24", "fe80::/64")}, iface{"wan0", nets("192.168.1.0/24", "fe80::/64")}
+	lan, wan := iface{"lan0", nets("10.0.0.0/24", "fe80::/64"), nil}, iface{"wan0", nets("192.168.1.0/24", "fe80::/64"), nil}
 	e := edgeOf(true, true, []string{"wan0", "", "wan0"}, nil, []iface{lan, wan})
 	if !e.Drop || !slices.Equal(e.WANs, []string{"wan0"}) || !slices.Equal(e.Share, e.WANs) || len(e.Near) != 0 {
 		t.Errorf("雙網卡：%+v", e)
 	}
-	idle := iface{"lan1", nets("fe80::/64")} // 沒有接線或沒有設定位址的網卡不算內部介面
-	e = edgeOf(true, true, []string{"wan0"}, nil, []iface{wan, idle, {"docker0", nets("172.17.0.0/16")}})
+	idle := iface{"lan1", nets("fe80::/64"), nil} // 沒有接線或沒有設定位址的網卡不算內部介面
+	e = edgeOf(true, true, []string{"wan0"}, nil, []iface{wan, idle, {"docker0", nets("172.17.0.0/16"), nil}})
 	if !slices.Equal(e.Near, nets("192.168.1.0/24")) {
 		t.Errorf("單一網卡：%+v", e)
 	}
@@ -23,19 +23,19 @@ func TestEdgeOf(t *testing.T) {
 	}
 }
 
-// TestInsideOf 確認只有內部介面可以對外轉送；共用一張網卡時只限內部網段。
-func TestInsideOf(t *testing.T) {
-	wan := iface{"wan0", nets("203.0.113.0/24", "fe80::/64")}
-	lan := iface{"lan0", nets("192.168.1.0/24")}
-	docker := iface{"docker0", nets("172.17.0.0/16")}
-	if got := insideOf([]string{"wan0"}, []iface{wan, lan, docker}); len(got) != 1 || got[0].Iface != "lan0" || got[0].Src != nil {
-		t.Errorf("得到 %+v", got)
+// TestTransitInside 確認轉送只從內部介面往外放行；共用一張網卡時只限內部網段。
+func TestTransitInside(t *testing.T) {
+	wan := iface{"wan0", nets("203.0.113.0/24", "fe80::/64"), nil}
+	lan := iface{"lan0", nets("192.168.1.0/24"), nil}
+	idle := iface{"lan1", nets("fe80::/64"), nil}
+	docker := iface{"docker0", nets("172.17.0.0/16"), nil}
+	got := transit(false, true, []string{"", "wan0", "wan0"}, []iface{wan, lan, idle, docker})
+	if !slices.Equal(got.Inside, []string{"lan0"}) || !slices.Equal(got.Outside, []string{"wan0"}) || !slices.Equal(got.Skip, []string{"docker0"}) || !got.Guarded {
+		t.Errorf("雙網卡：%+v", got)
 	}
-	one := iface{"eth0", nets("192.168.1.0/24", "203.0.113.0/24")}
-	if got := insideOf([]string{"eth0"}, []iface{one, docker}); len(got) != 1 || len(got[0].Src) != 1 || got[0].Src[0].String() != "192.168.1.0/24" {
-		t.Errorf("得到 %+v", got)
-	}
-	if got := insideOf(nil, []iface{lan}); got != nil {
-		t.Errorf("沒有對外介面卻得到 %+v", got)
+	one := iface{"eth0", nets("192.168.1.0/24", "203.0.113.0/24"), nil}
+	got = transit(false, true, []string{"eth0"}, []iface{one, docker})
+	if !slices.Equal(got.Inside, []string{"eth0"}) || !slices.Equal(got.Near, nets("192.168.1.0/24")) {
+		t.Errorf("單一網卡：%+v", got)
 	}
 }

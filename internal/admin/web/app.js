@@ -4,6 +4,7 @@
 import { $, h, client, loginForm } from '/shared/ui.js';
 import { accessPage } from './access.js';
 import { dhcpPages } from './dhcp.js';
+import { dnsActions, dnsPages } from './dns.js';
 import { logPages } from './logs.js';
 import { netguardPage } from './netguard.js';
 import { qosPage } from './qos.js';
@@ -486,6 +487,7 @@ function autoPorts(a) {
     ...(a.errors || []).map(e => h('p', { class: 'error' }, e)),
     ...(a.enabled ? [table([['功能', r => r.name, 'name'], ['連接埠', r => r.proto.toUpperCase() + ' ' + r.port, 'nw'], ['可以連入的來源', from, 'wide'],
       ['狀態', r => r.kept.length ? '沿用你的設定：' + r.kept.join('、') : '已放行']], a.ports || [], '目前沒有功能需要放行'),
+    a.transit && h('p', { class: 'dim' }, a.transit === 'out' ? '內部網路連往外部的流量也已在主機防火牆放行。外部主動連入內部網路不會放行；需要時請用連接埠轉送，或把上方「沒有符合任何規則時」改為封鎖，再逐條放行。' : '轉送流量已在主機防火牆放行，能不能通過完全由上方的規則決定。'),
     h('p', { class: 'dim' }, '同步的防火牆：' + ((a.firewalls || []).join('、') || '沒有偵測到會擋下連入的防火牆'))] : [])];
 }
 
@@ -971,16 +973,20 @@ function forceDNS(st, d) {
 /** DNS 過濾頁。 */
 async function dns(bg) {
   const [st, d] = await Promise.all([me.features.policy ? loadPolicy(bg) : null, api('dns', undefined, bg)]), post = (path, body, done) => run(async () => { await api(path, body); await render(); }, done);
+  if (d.service && d.service.phase !== 'running') return [head('DNS 過濾', '封鎖廣告、惡意與釣魚網站，並記錄每台裝置查詢過的網域。'), ...serviceCard(d.service)];
   const pct = d.queries ? (d.blocked / d.queries * 100).toFixed(1) + '%' : '';
   return [head('DNS 過濾', `AdGuard Home ${d.version}，${!d.running ? 'DNS 服務沒有執行' : d.protection ? '過濾中' : '暫停中，查詢不會被過濾'}`,
     isAdmin() && (d.protection ? h('button', { onclick: () => post('dns/protection', { enabled: false, minutes: 10 }, '已暫停 10 分鐘，時間到會自動恢復') }, '暫停 10 分鐘')
       : h('button', { class: 'primary', onclick: () => post('dns/protection', { enabled: true, minutes: 0 }, '已恢復過濾') }, '恢復過濾'))),
     h('div', { class: 'tiles' }, tile('查詢', d.queries.toLocaleString(), '統計期間內'), tile('已封鎖', d.blocked.toLocaleString(), pct), tile('惡意網站', d.malicious.toLocaleString(), ''), tile('平均處理時間', d.avg_ms.toFixed(1) + ' ms', '')),
+    ...serviceCard(d.service),
     ...(st ? forceDNS(st, d) : []),
-    h('h2', {}, `封鎖網域（${d.domains.length}）`), h('p', { class: 'dim' }, `包含所有子網域。${d.other_rules ? `另有 ${d.other_rules} 條規則是在 AdGuard Home 直接編寫的，不會列在這裡。` : ''}`),
-    isAdmin() && h('form', { class: 'panel form', onsubmit: e => { e.preventDefault(); post('dns/block', { domain: new FormData(e.target).get('domain'), block: true }, '已封鎖'); } },
-      h('label', {}, '網域', h('input', { name: 'domain', required: true, placeholder: 'bad.example.com' })), h('button', { class: 'primary' }, '封鎖')),
-    table([['網域', x => x, 'wide'], ['', x => isAdmin() && h('button', { class: 'small', onclick: () => post('dns/block', { domain: x, block: false }, '已移除') }, '移除')]], d.domains, '尚未封鎖任何網域'),
+    h('h2', {}, `封鎖網域（${d.domains.length}）`), h('p', { class: 'dim' }, `包含所有子網域。${d.other_rules ? `另有 ${d.other_rules} 條進階規則，請到「DNS 設定」查看。` : ''}`),
+    isAdmin() && h('form', { class: 'panel form', onsubmit: e => { e.preventDefault(); const allow = e.submitter?.value === 'allow'; post('dns/block', { domain: new FormData(e.target).get('domain'), action: allow ? 'allow' : 'block' }, allow ? '已放行' : '已封鎖'); } },
+      h('label', {}, '網域', h('input', { name: 'domain', required: true, placeholder: 'bad.example.com' })), h('button', { class: 'primary', value: 'block' }, '封鎖'), h('button', { value: 'allow' }, '一律放行')),
+    table([['網域', x => x, 'wide'], ['', x => isAdmin() && h('button', { class: 'small', onclick: () => post('dns/block', { domain: x, action: '' }, '已移除') }, '移除')]], d.domains, '尚未封鎖任何網域'),
+    h('h2', {}, `放行網域（${d.allowed.length}）`), h('p', { class: 'dim' }, '名單誤擋時使用，優先於所有名單。'),
+    table([['網域', x => x, 'wide'], ['', x => isAdmin() && h('button', { class: 'small', onclick: () => post('dns/block', { domain: x, action: '' }, '已移除') }, '移除')]], d.allowed, '尚未放行任何網域'),
     h('h2', {}, '最常被封鎖的網域'), table([['網域', x => x.name, 'wide'], ['次數', x => x.count.toLocaleString(), 'num']], d.top_blocked, '目前沒有資料'),
     h('h2', {}, '查詢最多的用戶端'), table([['用戶端', x => x.name], ['次數', x => x.count.toLocaleString(), 'num']], d.top_clients, '目前沒有資料'),
     h('h2', {}, '過濾名單'), table([['名稱', x => x.name], ['來源', x => x.url, 'wide'], ['規則數', x => x.rules_count.toLocaleString(), 'num'], ['狀態', x => x.enabled ? '啟用' : '停用', 'nw']], d.filters, '尚未設定名單')];
@@ -993,7 +999,8 @@ async function dnsQueries(bg) {
   return [head('DNS 查詢紀錄', '最近 200 筆，可用來找出哪台裝置在查詢可疑網域。'),
     h('form', { class: 'panel form', onsubmit: e => { e.preventDefault(); const f = new FormData(e.target); dnsSearch = f.get('q').trim(); dnsBlocked = f.has('b'); document.activeElement.blur(); render(); } },
       h('label', {}, '網域或用戶端', h('input', { name: 'q', value: dnsSearch })), h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'b', checked: dnsBlocked }), '只看已封鎖'), h('button', {}, '搜尋')),
-    table([['時間', q => when(q.time), 'nw'], ['用戶端', q => q.client, 'nw'], ['網域', q => q.name, 'wide'], ['類型', q => q.type, 'nw'], ['結果', q => q.blocked ? h('span', { class: 'tag bad' }, '已封鎖') : '放行', 'nw'], ['規則', q => q.rule, 'wide']], d, '沒有符合的紀錄')];
+    table([['時間', q => when(q.time), 'nw'], ['用戶端', q => q.client, 'nw'], ['網域', q => q.name, 'wide'], ['類型', q => q.type, 'nw'], ['結果', q => q.blocked ? h('span', { class: 'tag bad' }, '已封鎖') : '放行', 'nw'], ['規則', q => q.rule, 'wide'],
+      ['', q => h('button', { class: 'small', onclick: () => run(async () => { await api('dns/block', { domain: q.name, action: q.blocked ? 'allow' : 'block' }); await render(); }, q.blocked ? `已放行 ${q.name}` : `已封鎖 ${q.name}`) }, q.blocked ? '放行' : '封鎖')]], d, '沒有符合的紀錄')];
 }
 
 /** 事件頁。 */
@@ -1017,6 +1024,8 @@ async function auditPage(bg) {
     table([['編號', r => r.seq, 'num'], ['時間', r => when(r.time), 'nw'], ['人員', r => r.actor], ['動作', r => actionText(r.action), 'nw'], ['對象', r => r.object], ['來源', r => r.source], ['說明', r => r.detail?.length > 300 ? r.detail.slice(0, 300) + '…' : r.detail, 'wide']], d, '目前沒有紀錄')];
 }
 
+Object.assign(actions, dnsActions);
+const { dnsSettingsPage, serviceCard } = dnsPages({ api, run, render, table, head, tag, when, isAdmin, edit, ask });
 const { dhcpPage } = dhcpPages({ api, run, render, table, head, tile, tag, when, isAdmin, edit, ask, toast });
 // 頁面清單：[網址, 名稱, 函式, 需要的功能, 是否限管理員；'duty' 代表值班人員也可以使用]
 const logs = logPages({ api, run, render, table, head, tile, tag, when, short, pad, isAdmin, svg, countryName, kinds, mods, me: () => me });
@@ -1030,7 +1039,7 @@ const groups = [['監控', [['overview', '流量總覽', overview], ['analysis',
   ['防禦', [['engine', '清洗引擎', enginePage, 'engine'], ['netguard', 'DoS 與網路防護', netguardPage({ api, run, render, table, head, tile, tag, short, isAdmin, edit }), 'netguard'], ['blocks', '封鎖與可疑來源', blocks], ['firewall', '防火牆規則（ACL）', firewall, 'policy'], ['geo', '國家與 ASN', geoPage, 'geo'], ['objects', '位址群組與服務', objects, 'policy'], ['nat', '轉發與 NAT', nat, 'policy'], ['apps', '應用程式控制', appsPage, 'apps'], ['app-flows', '連線辨識紀錄', appFlows, 'apps', true], ['inspect', 'SSL 解密檢查', inspectPage, 'inspect'], ['feeds', '動態名單與 CVE', feeds, 'feeds'], ['samples', '攻擊封包樣本', samples, 'samples', true]]],
   ['網站防護', [['web', '網站與 WAF', webPage, 'web'], ['web-attacks', '攻擊紀錄', webAttacks, 'web', true], ['certs', 'HTTPS 憑證', certsPage, 'certs']]],
   ['弱點掃描', [['vuln', '弱點', vulns.findingsPage, 'vulns', true], ['vuln-hosts', '設備', vulns.hostsPage, 'vulns', true], ['vuln-scan', '掃描與排程', vulns.scanPage, 'vulns', true]]],
-  ['內部網路', [['dhcp', 'DHCP', dhcpPage, 'dhcp'], ['dns', 'DNS 過濾', dns, 'dns'], ['dns-queries', '查詢紀錄', dnsQueries, 'dns', true]]],
+  ['內部網路', [['dhcp', 'DHCP', dhcpPage, 'dhcp'], ['dns', 'DNS 過濾', dns, 'dns'], ['dns-queries', 'DNS 查詢紀錄', dnsQueries, 'dns', true], ['dns-settings', 'DNS 設定', dnsSettingsPage, 'dns', true]]],
   ['堡壘機', [['bastion', '連線與目標', bastion, 'bastion'], ['recordings', '操作記錄', recordings, 'bastion', true]]],
   ['紀錄', [['syslog', 'Syslog', logs.syslogPage, 'syslog'], ['audit', '稽核', auditPage]]],
   ['系統', [['settings', '系統設定', conf.settingsPage, 'settings', true], ['users', '管理帳號', conf.usersPage, 'settings', true], ['access', '登入限制', accessPage({ api, run, render, table, head, tile, when, originOf, me: () => me }), '', true]]]];

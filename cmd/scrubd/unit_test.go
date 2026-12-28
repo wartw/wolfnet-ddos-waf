@@ -11,7 +11,7 @@ import (
 func TestSystemdUnit(t *testing.T) {
 	// 產生服務設定的套件只支援少數寫法，用到其他寫法時，安裝會失敗。
 	allowed := regexp.MustCompile(`^\{\{(Description|Path( \| cmdEscape)?|range Arguments|\.( \| cmd)?|end)\}\}$`)
-	for _, unit := range []string{systemdUnit, wanUnit} {
+	for _, unit := range []string{systemdUnit, wanUnit, dnsUnit} {
 		for _, a := range regexp.MustCompile(`\{\{.*?\}\}`).FindAllString(unit, -1) {
 			if !allowed.MatchString(a) {
 				t.Errorf("服務範本不支援 %s", a)

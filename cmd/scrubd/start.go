@@ -15,6 +15,7 @@ import (
 
 	"scrubd/internal/accel"
 	"scrubd/internal/acme"
+	"scrubd/internal/adguard"
 	"scrubd/internal/admin"
 	"scrubd/internal/analysis"
 	"scrubd/internal/appctl"
@@ -111,6 +112,7 @@ func start(ctx context.Context, path string) (err error) {
 	if cfg.TLSInspect.Enabled {
 		opts.InspectPort = cfg.TLSInspect.ListenPort
 	}
+	opts.DNSPort = 53 // 由本系統管理的 AdGuard Home 固定使用 53；是否能啟用強制 DNS 由 dnsfilter.Ready 檢查
 	if cfg.DNSFilter.Enabled {
 		opts.DNSPort = cfg.DNSFilter.DNSPort
 	}
@@ -183,14 +185,17 @@ func start(ctx context.Context, path string) (err error) {
 	if err := addApps(cfg, &deps, &mods); err != nil {
 		return err
 	}
-	if cfg.DNSFilter.Enabled { // 必須早於防火牆規則：套用既有規則時就會用到
+	// 必須早於防火牆規則：套用既有規則時就會用到。設定檔沒有指定自行安裝的 AdGuard Home 時，由本系統管理。
+	if cfg.DNSFilter.Enabled {
 		if deps.DNS, err = dnsfilter.New(cfg.DNSFilter, events); err != nil {
 			return fmt.Errorf("DNS 過濾：%w", err)
 		}
-		mods = append(mods, deps.DNS)
-		if err := backend.SetResolvers(ctx, new(dnsfilter.Resolvers).All()); err != nil {
-			return fmt.Errorf("外部加密 DNS 名單：%w", err)
-		}
+	} else {
+		deps.DNS = dnsfilter.NewManaged(adguard.NewLink(adguard.Socket), events, needs.dnsScope, deps.Ports.Kick)
+	}
+	mods = append(mods, deps.DNS)
+	if err := backend.SetResolvers(ctx, new(dnsfilter.Resolvers).All()); err != nil {
+		return fmt.Errorf("外部加密 DNS 名單：%w", err)
 	}
 	deps.SDWAN, err = sdwan.Open(dir, deps.Apps, events, func(err error) {
 		if err != nil {

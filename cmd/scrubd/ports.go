@@ -13,6 +13,7 @@ import (
 	"scrubd/internal/admin"
 	"scrubd/internal/autoopen"
 	"scrubd/internal/config"
+	"scrubd/internal/dnsfilter"
 	"scrubd/internal/platform"
 	"scrubd/internal/policy"
 )
@@ -92,8 +93,8 @@ func (n *portNeeds) want() autoopen.Want {
 	if n.deps.Policy != nil {
 		p = n.deps.Policy.Get().Policy
 	}
-	if cfg.DNSFilter.Enabled {
-		w.Ports = append(w.Ports, dnsPorts(uint16(cfg.DNSFilter.DNSPort), p.DNS, n.dhcpIfaces(), n.wanIfaces(), interfaces())...)
+	if n.deps.DNS != nil && n.deps.DNS.Enabled() {
+		w.Ports = append(w.Ports, dnsPorts(uint16(n.deps.DNS.Port()), p.DNS, n.dhcpIfaces(), n.wanIfaces(), interfaces())...)
 	}
 	if n.admin != nil {
 		// 沒有設定允許登入的來源時不自動放行：管理介面不該因為自動放行而對所有人開放。
@@ -104,15 +105,10 @@ func (n *portNeeds) want() autoopen.Want {
 			}
 		}
 	}
-	if !n.deps.Gateway {
-		return w
+	if !n.deps.Gateway || n.deps.Policy == nil {
+		return w // 沒有本系統的防火牆時，不能代替使用者決定可以轉送什麼
 	}
-	wans := slices.DeleteFunc(n.wanIfaces(), func(n string) bool { return n == "" })
-	slices.Sort(wans)
-	w.Outside = slices.Compact(wans)
-	if cfg.Firewall.Enabled && cfg.Firewall.WANProtect { // firewalld 的同區域轉送不分方向，要由本系統擋下外部連入
-		w.Inside = insideOf(w.Outside, interfaces())
-	}
+	w.Transit = transit(p.Default == "drop", cfg.Firewall.WANProtect, n.wanIfaces(), interfaces())
 	for _, r := range p.NAT {
 		if !r.Enabled {
 			continue
@@ -128,28 +124,6 @@ func (n *portNeeds) want() autoopen.Want {
 		}
 	}
 	return w
-}
-
-// insideOf 找出閘道後面的內部網路；找不到對外介面時不放行任何轉送。
-func insideOf(wans []string, ifs []iface) []autoopen.Inside {
-	if len(wans) == 0 {
-		return nil
-	}
-	var out, near []autoopen.Inside
-	for _, i := range ifs {
-		switch {
-		case slices.Contains(wans, i.name):
-			if src := private(i.nets); len(src) > 0 {
-				near = append(near, autoopen.Inside{Iface: i.name, Src: src})
-			}
-		case !containerNet(i.name) && slices.ContainsFunc(i.nets, notLinkLocal):
-			out = append(out, autoopen.Inside{Iface: i.name})
-		}
-	}
-	if len(out) == 0 { // 只有一張網卡時，內部裝置與上游在同一個介面
-		return near
-	}
-	return out
 }
 
 // own 更新本系統自己的防火牆，並回傳沿用使用者規則的連接埠。
@@ -200,8 +174,9 @@ func (n *portNeeds) lineIfaces() []string {
 
 // iface 是一個網路介面與它的網段。
 type iface struct {
-	name string
-	nets []netip.Prefix
+	name  string
+	nets  []netip.Prefix
+	addrs []netip.Addr // 鏈路本機位址帶有介面名稱，才能用來監聽
 }
 
 // interfaces 讀取使用中的網路介面，不含回送介面。
@@ -217,6 +192,11 @@ func interfaces() []iface {
 		for _, a := range as {
 			if p, err := netip.ParsePrefix(a.String()); err == nil {
 				x.nets = append(x.nets, p.Masked())
+				a := p.Addr()
+				if a.Is6() && a.IsLinkLocalUnicast() {
+					a = a.WithZone(i.Name)
+				}
+				x.addrs = append(x.addrs, a)
 			}
 		}
 		out = append(out, x)
@@ -294,6 +274,84 @@ func dnsPorts(port uint16, d policy.DNSPolicy, dhcp, wan []string, ifs []iface) 
 		}
 	}
 	return out
+}
+
+// dnsScope 決定 AdGuard Home 要在哪些位址回答查詢，以及誰可以查詢；範圍與防火牆放行的相同。
+func (n *portNeeds) dnsScope() dnsfilter.Scope {
+	var p policy.Policy
+	if n.deps.Policy != nil {
+		p = n.deps.Policy.Get().Policy
+	}
+	return dnsScope(dnsPorts(53, p.DNS, n.dhcpIfaces(), n.wanIfaces(), interfaces()), n.wanIfaces(), interfaces())
+}
+
+// dnsScope 由放行的範圍推算監聽位址與允許的來源。不聽所有位址，才不會和系統內建的 DNS 衝突，也不會出現在對外介面。
+func dnsScope(ports []autoopen.Port, wan []string, ifs []iface) dnsfilter.Scope {
+	src := []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}
+	on := map[string]bool{}
+	for _, p := range ports {
+		src = append(append(src, p.Src...), p.Near...)
+		for _, i := range p.Ifaces {
+			on[i] = true
+		}
+		if len(p.Ifaces) == 0 { // 只依來源網段放行時，不知道會從哪個介面進來
+			for _, i := range ifs {
+				if !slices.Contains(wan, i.name) && !containerNet(i.name) {
+					on[i.name] = true
+				}
+			}
+		}
+	}
+	s := dnsfilter.Scope{Listen: []string{}, Allow: []string{}}
+	for _, i := range ifs {
+		if !on[i.name] {
+			continue
+		}
+		for _, a := range i.addrs {
+			// 對外介面只使用內部位址
+			if slices.Contains(wan, i.name) && !a.IsPrivate() {
+				continue
+			}
+			s.Listen = append(s.Listen, a.String())
+		}
+	}
+	slices.Sort(s.Listen)
+	s.Listen = slices.Compact(s.Listen)
+	for _, p := range policy.MergePrefixes(src) {
+		s.Allow = append(s.Allow, p.String())
+	}
+	return s
+}
+
+// transit 決定當閘道時可以轉送的流量。分不出對外介面時不放行，避免把外部當成內部。
+func transit(strict, guarded bool, wan []string, ifs []iface) autoopen.Transit {
+	t := autoopen.Transit{All: strict, Guarded: guarded}
+	near := slices.Clone(autoopen.Private)
+	for _, i := range ifs {
+		switch {
+		case slices.Contains(wan, i.name):
+			t.Outside = append(t.Outside, i.name)
+		case containerNet(i.name):
+			t.Skip = append(t.Skip, i.name)
+		case slices.ContainsFunc(i.nets, notLinkLocal):
+			t.Inside = append(t.Inside, i.name)
+			near = append(near, i.nets...) // 內部網路也可能使用公開位址
+		}
+	}
+	if len(t.Inside) == 0 { // 只有一張網卡時，內部裝置與上游在同一個介面，用內部網段區分
+		near = nil
+		for _, i := range ifs {
+			if slices.Contains(t.Outside, i.name) && len(private(i.nets)) > 0 {
+				t.Inside = append(t.Inside, i.name)
+				near = append(near, private(i.nets)...)
+			}
+		}
+	}
+	slices.Sort(t.Inside)
+	slices.Sort(t.Outside)
+	slices.Sort(t.Skip)
+	t.Near = policy.MergePrefixes(near)
+	return t
 }
 
 // defaultRoutes 列出有預設路由的介面。

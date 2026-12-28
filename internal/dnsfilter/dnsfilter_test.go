@@ -48,17 +48,17 @@ func TestSetBlocked(t *testing.T) {
 	})
 	ctx := context.Background()
 	for range 2 {
-		if err := c.SetBlocked(ctx, "bad.example", true); err != nil {
+		if err := c.SetDomain(ctx, "bad.example", "block"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if len(rules) != 4 || !slices.Contains(rules, "||bad.example^") {
 		t.Fatal(rules)
 	}
-	if err := c.SetBlocked(ctx, "bad.example", false); err != nil || len(rules) != 3 {
+	if err := c.SetDomain(ctx, "bad.example", ""); err != nil || len(rules) != 3 {
 		t.Fatal(err, rules)
 	}
-	if _, ok := managed("||x.example^$client=1"); ok {
+	if _, ok := blocked("||x.example^$client=1"); ok {
 		t.Fatal("帶有條件的規則不屬於本系統")
 	}
 }
@@ -116,10 +116,10 @@ func TestForcedRules(t *testing.T) {
 	}
 	// 操作封鎖網域時，自動產生的部分必須保持不變。
 	n := len(rules)
-	if err := c.SetBlocked(ctx, "cloudflare-dns.com", true); err != nil || len(rules) != n+1 {
+	if err := c.SetDomain(ctx, "cloudflare-dns.com", "block"); err != nil || len(rules) != n+1 {
 		t.Fatal(err, len(rules), n)
 	}
-	if err := c.SetBlocked(ctx, "cloudflare-dns.com", false); err != nil || len(rules) != n {
+	if err := c.SetDomain(ctx, "cloudflare-dns.com", ""); err != nil || len(rules) != n {
 		t.Fatal(err, len(rules), n)
 	}
 	sync(3)

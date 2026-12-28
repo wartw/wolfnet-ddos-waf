@@ -5,13 +5,15 @@
 //   - 只新增自己標記過的放行規則，不更改、不刪除使用者的任何規則。
 //   - 排在使用者的規則之後；使用者明確封鎖的來源仍然被封鎖。
 //   - 使用者已經替某個連接埠寫過規則時就不介入，避免把刻意限制的範圍放寬。
-//   - 不寫入各防火牆的永久設定；服務停止後就恢復原狀。
+//   - 放行內容不寫入各防火牆的永久設定；服務停止後就恢復原狀。
+//     唯一的例外是 firewalld 的轉送政策：永久設定中會有一份空的政策，本身沒有作用。
 package autoopen
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"strings"
@@ -33,7 +35,7 @@ type Port struct {
 	Near []netip.Prefix `json:"-"`
 }
 
-// Forward 是一條連接埠轉送的目標；只放行經過轉送的連線，不放行一般的轉送流量。
+// Forward 是一條連接埠轉送的目標；只放行經過轉送的連線。
 type Forward struct {
 	Proto  string
 	Lo, Hi uint16
@@ -44,15 +46,7 @@ type Forward struct {
 type Want struct {
 	Ports    []Port
 	Forwards []Forward
-	Inside   []Inside
-	Outside  []string // 對外介面；只有 firewalld 需要知道
-}
-
-// Inside 是閘道後面的內部網路；從這裡送出、需要轉送的連線一律放行，實際的管制由本系統自己的規則負責。
-// 從外部主動連入的連線不在此列，仍由各防火牆與本系統擋下。
-type Inside struct {
-	Iface string
-	Src   []netip.Prefix // 內外共用同一個介面時，用來源網段區分；空白代表不限制
+	Transit  Transit // 當閘道時的一般轉送流量
 }
 
 // kept 代表使用者已有自己的規則，本系統沒有更改。
@@ -80,6 +74,7 @@ type Status struct {
 	Ports     []Row    `json:"ports"`
 	Firewalls []string `json:"firewalls"` // 偵測到並已同步的防火牆
 	Errors    []string `json:"errors"`
+	Transit   string   `json:"transit"` // 轉送流量的放行方式：空白、out（只由內往外）或 policy（全部由本系統的規則決定）
 }
 
 // Manager 定期核對並同步各防火牆。
@@ -170,7 +165,15 @@ func (m *Manager) Run(ctx context.Context) error {
 
 // Clear 移除本系統留下的所有放行規則，用於異常結束後的清理。
 func Clear(ctx context.Context) {
-	New(false, nil, nil, core.NewEvents(10)).sync(ctx, Want{})
+	m := New(false, nil, nil, core.NewEvents(10))
+	m.sync(ctx, Want{})
+	for _, f := range m.fws {
+		if d, ok := f.(*firewalld); ok {
+			if err := d.dropPolicy(ctx); err != nil {
+				slog.Warn("無法刪除 firewalld 的轉送政策", "policy", policyName, "err", err)
+			}
+		}
+	}
 }
 
 // announce 記錄同步後的結果。沿用使用者規則的連接埠分開列出，避免誤以為已經放行。
@@ -190,6 +193,12 @@ func (m *Manager) announce() {
 	if len(left) > 0 {
 		m.events.Add("info", "ports", "已有你自己的規則，沿用你的設定：%s", strings.Join(left, "、"))
 	}
+	switch m.Status().Transit {
+	case "out":
+		m.events.Add("info", "ports", "自動放行內部網路連往外部的轉送流量")
+	case "policy":
+		m.events.Add("info", "ports", "主機防火牆已放行轉送流量，由本系統的防火牆規則逐條決定")
+	}
 	if m.enabled && len(opened)+len(left) == 0 {
 		m.events.Add("info", "ports", "目前沒有功能需要放行連接埠")
 	}
@@ -198,6 +207,9 @@ func (m *Manager) announce() {
 // sync 同步所有防火牆。其中一套失敗不影響其他套。
 func (m *Manager) sync(ctx context.Context, w Want) {
 	st := Status{Enabled: m.enabled, Ports: []Row{}, Firewalls: []string{}, Errors: []string{}}
+	if w.Transit.on() {
+		st.Transit = map[bool]string{false: "out", true: "policy"}[w.Transit.All]
+	}
 	for _, p := range w.Ports {
 		st.Ports = append(st.Ports, Row{Port: p, Kept: []string{}})
 	}
@@ -239,20 +251,6 @@ func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.status
-}
-
-// insideAtoms 展開內部網路的條件，選出指定的 IP 版本。
-func insideAtoms(in []Inside, v6 bool) []atom {
-	var out []atom
-	for _, x := range in {
-		if len(x.Src) == 0 {
-			out = append(out, atom{iface: x.Iface})
-		}
-		for _, s := range family(x.Src, v6) {
-			out = append(out, atom{iface: x.Iface, src: s})
-		}
-	}
-	return out
 }
 
 // atom 是展開後的單一放行條件。空白字串代表不限制。
