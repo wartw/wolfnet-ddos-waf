@@ -228,7 +228,7 @@ func (s *Server) routes() http.Handler {
 	admin("POST /api/bastion/kill", s.killSession)
 	admin("POST /api/audit/verify", s.verifyAudit)
 	admin("POST /api/dns/protection", s.setDNSProtection)
-	admin("POST /api/dns/block", s.setDNSBlock)
+	s.dnsRoutes(admin)
 	// 查詢紀錄會透露每台裝置去過哪些網站，只開放給管理員。
 	admin("GET /api/dns/queries", s.dnsQueries)
 	// 連線紀錄同樣會透露每台裝置使用的服務。
@@ -707,29 +707,6 @@ func (s *Server) setDNSProtection(c call) (any, error) {
 	return ok, s.audited(c, action, "", detail, func() error {
 		return s.d.DNS.SetProtection(c.r.Context(), in.Enabled, time.Duration(in.Minutes)*time.Minute)
 	})
-}
-
-// setDNSBlock 新增或移除封鎖網域。
-func (s *Server) setDNSBlock(c call) (any, error) {
-	if s.d.DNS == nil {
-		return nil, errOff
-	}
-	var in struct {
-		Domain string `json:"domain"`
-		Block  bool   `json:"block"`
-	}
-	if err := httpx.Decode(c.r, &in); err != nil {
-		return nil, err
-	}
-	domain, err := dnsfilter.NormalizeDomain(in.Domain)
-	if err != nil {
-		return nil, httpx.Bad(err)
-	}
-	action := "dns.unblock"
-	if in.Block {
-		action = "dns.block"
-	}
-	return ok, s.audited(c, action, domain, "", func() error { return s.d.DNS.SetBlocked(c.r.Context(), domain, in.Block) })
 }
 
 // getApps 回傳應用目錄與使用量。

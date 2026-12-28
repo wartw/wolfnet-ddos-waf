@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"scrubd/internal/adguard"
 	"scrubd/internal/config"
 	"scrubd/internal/core"
 	"scrubd/internal/httpx"
@@ -36,6 +37,8 @@ type Client struct {
 	events   *core.Events
 	rules    sync.Mutex // 自訂規則只能整份取代，讀改寫必須排隊
 
+	managed *managed // 由本系統管理的 AdGuard Home；nil 代表使用者自行安裝
+
 	want  sync.Mutex // 保護以下兩個欄位
 	force bool       // 是否啟用強制 DNS
 	hosts []string   // 下載名單中的外部加密 DNS 網域
@@ -51,12 +54,19 @@ func New(cfg config.DNSFilter, ev *core.Events) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{cfg: cfg, password: strings.TrimRight(string(b), "\r\n"), events: ev, kick: make(chan struct{}, 1),
-		http: &http.Client{Timeout: 10 * time.Second,
+	c := newClient(cfg, ev)
+	c.password = strings.TrimRight(string(b), "\r\n")
+	return c, nil
+}
+
+// newClient 建立還沒有帳號密碼的用戶端。
+func newClient(cfg config.DNSFilter, ev *core.Events) *Client {
+	return &Client{cfg: cfg, events: ev, kick: make(chan struct{}, 1),
+		http: &http.Client{Timeout: slow,
 			Transport: &http.Transport{Proxy: nil, MaxIdleConns: 4, IdleConnTimeout: time.Minute}, // 帳密不可經過代理
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return errors.New("AdGuard Home 不應重新導向，請先完成它的初始設定")
-			}}}, nil
+			}}}
 }
 
 // Name 回傳模組名稱。
@@ -64,19 +74,38 @@ func (c *Client) Name() string { return "DNS 過濾" }
 
 // do 呼叫 AdGuard Home 的 API。in 為 nil 時使用 GET；out 為 nil 時忽略內容。
 func (c *Client) do(ctx context.Context, path string, in, out any) error {
-	method, body := http.MethodGet, io.Reader(nil)
+	method := http.MethodGet
+	if in != nil {
+		method = http.MethodPost
+	}
+	return c.call(ctx, method, path, in, out)
+}
+
+// call 以指定的方法呼叫 API。
+func (c *Client) call(ctx context.Context, method, path string, in, out any) error {
+	base, user, password, err := c.target()
+	if err != nil {
+		return err
+	}
+	limit := 10 * time.Second
+	if slices.Contains([]string{"filtering/add_url", "filtering/set_url", "filtering/refresh", "test_upstream_dns", "dns_config"}, path) {
+		limit = slow
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	body := io.Reader(nil)
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
 			return err
 		}
-		method, body = http.MethodPost, bytes.NewReader(b)
+		body = bytes.NewReader(b)
 	}
-	r, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.cfg.URL, "/")+"/control/"+path, body)
+	r, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(base, "/")+"/control/"+path, body)
 	if err != nil {
 		return err
 	}
-	r.SetBasicAuth(c.cfg.User, c.password)
+	r.SetBasicAuth(user, password)
 	if in != nil {
 		r.Header.Set("Content-Type", "application/json")
 	}
@@ -88,6 +117,9 @@ func (c *Client) do(ctx context.Context, path string, in, out any) error {
 	switch {
 	case res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden:
 		return errors.New("AdGuard Home 拒絕登入，請檢查帳號與密碼檔")
+	case res.StatusCode == http.StatusBadRequest: // 內容不被接受時，說明原因
+		m, _ := io.ReadAll(io.LimitReader(res.Body, 300))
+		return httpx.APIError{Code: http.StatusBadRequest, Msg: "AdGuard Home 不接受這個設定：" + strings.ToValidUTF8(strings.TrimSpace(string(m)), "")}
 	case res.StatusCode != http.StatusOK:
 		return fmt.Errorf("AdGuard Home 回應 %d", res.StatusCode)
 	case out == nil:
@@ -109,12 +141,22 @@ type status struct {
 // Run 定期確認 AdGuard Home 運作正常，只在狀態改變時發出事件。
 func (c *Client) Run(ctx context.Context) error {
 	last := "" // 上次的問題；空白代表正常
-	first := true
+	first, missed := true, false
 	var synced time.Time // 上次成功核對強制 DNS 規則的時間
 	syncErr := ""
 	t := time.NewTicker(c.cfg.Interval)
 	defer t.Stop()
 	for {
+		if c.managed != nil && !c.follow(ctx) { // 停用中，或服務還沒準備好
+			last, first, synced = "", true, time.Time{}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-c.kick:
+			case <-t.C:
+			}
+			continue
+		}
 		var s status
 		problem := ""
 		if err := c.do(ctx, "status", nil, &s); err != nil {
@@ -127,6 +169,17 @@ func (c *Client) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		// 修改上游或更新名單時，AdGuard Home 會短暫沒有回應；連續兩次才算有問題。
+		if problem != "" && problem != last && !missed {
+			missed = true
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-t.C:
+			}
+			continue
+		}
+		missed = false
 		if problem != "" && problem != last {
 			c.events.Add("alert", "dns", "%s", problem)
 		} else if problem == "" && (first || last != "") {
@@ -199,6 +252,8 @@ type Overview struct {
 	TopClients []Count  `json:"top_clients"`
 	Filters    []Filter `json:"filters"`
 	Domains    []string `json:"domains"`     // 由本系統管理的封鎖網域
+	Allowed    []string `json:"allowed"`     // 由本系統管理的放行網域
+	Service    *Service `json:"service"`     // 由本系統管理的 AdGuard Home；使用者自行安裝時為 null
 	Forced     int      `json:"forced"`      // 強制 DNS 封鎖的加密 DNS 網域數
 	OtherRules int      `json:"other_rules"` // 在 AdGuard Home 直接編寫的其他自訂規則數
 }
@@ -222,6 +277,10 @@ type filtering struct {
 
 // Overview 彙整狀態、統計與名單。
 func (c *Client) Overview(ctx context.Context) (*Overview, error) {
+	svc := c.Service(ctx)
+	if svc != nil && svc.Phase != adguard.Running { // 停用或啟動中，沒有統計可以顯示
+		return &Overview{Service: svc, TopBlocked: []Count{}, TopClients: []Count{}, Filters: []Filter{}, Domains: []string{}, Allowed: []string{}}, nil
+	}
 	var (
 		s  status
 		f  filtering
@@ -240,17 +299,20 @@ func (c *Client) Overview(ctx context.Context) (*Overview, error) {
 		}
 	}
 	o := &Overview{Version: s.Version, Running: s.Running, Protection: s.Protection, Queries: st.Queries, Blocked: st.Blocked, Malicious: st.Malicious,
-		AvgMS: st.Avg * 1000, TopBlocked: top(st.TopBlocked, 10), TopClients: top(st.TopClients, 10), Filters: f.Filters, Domains: []string{}}
+		AvgMS: st.Avg * 1000, TopBlocked: top(st.TopBlocked, 10), TopClients: top(st.TopClients, 10), Filters: f.Filters, Domains: []string{}, Allowed: []string{}, Service: svc}
 	user, forced := split(f.Rules)
 	o.Forced = len(forced)
 	for _, r := range user {
-		if d, ok := managed(r); ok {
+		if d, ok := blocked(r); ok {
 			o.Domains = append(o.Domains, d)
+		} else if d, ok := allowed(r); ok {
+			o.Allowed = append(o.Allowed, d)
 		} else if r = strings.TrimSpace(r); r != "" && r[0] != '!' && r[0] != '#' {
 			o.OtherRules++
 		}
 	}
 	slices.Sort(o.Domains)
+	slices.Sort(o.Allowed)
 	return o, nil
 }
 
@@ -324,8 +386,8 @@ func NormalizeDomain(s string) (string, error) {
 	return s, nil
 }
 
-// managed 判斷規則是否為本系統的格式「||網域^」。
-func managed(rule string) (string, bool) {
+// blocked 判斷規則是否為本系統的格式「||網域^」。
+func blocked(rule string) (string, bool) {
 	d, ok := strings.CutPrefix(strings.TrimSpace(rule), "||")
 	if !ok {
 		return "", false
@@ -337,8 +399,17 @@ func managed(rule string) (string, bool) {
 	return d, err == nil && n == d
 }
 
-// SetBlocked 新增或移除一個封鎖網域（含所有子網域），並保留其他自訂規則。
-func (c *Client) SetBlocked(ctx context.Context, domain string, block bool) error {
+// allowed 判斷規則是否為本系統的放行格式「@@||網域^」。
+func allowed(rule string) (string, bool) {
+	r, ok := strings.CutPrefix(strings.TrimSpace(rule), "@@")
+	if !ok {
+		return "", false
+	}
+	return blocked(r)
+}
+
+// SetDomain 設定一個網域（含所有子網域）：block 封鎖、allow 放行、空白則移除兩者。其他自訂規則保留。
+func (c *Client) SetDomain(ctx context.Context, domain, action string) error {
 	c.rules.Lock()
 	defer c.rules.Unlock()
 	var f filtering
@@ -346,10 +417,14 @@ func (c *Client) SetBlocked(ctx context.Context, domain string, block bool) erro
 		return unavailable(err)
 	}
 	rule := "||" + domain + "^"
+	pass := "@@" + rule
 	user, forced := split(f.Rules)
-	user = slices.DeleteFunc(slices.Clone(user), func(r string) bool { return strings.TrimSpace(r) == rule })
-	if block {
+	user = slices.DeleteFunc(slices.Clone(user), func(r string) bool { r = strings.TrimSpace(r); return r == rule || r == pass })
+	switch action {
+	case "block":
 		user = append(user, rule)
+	case "allow":
+		user = append(user, pass)
 	}
 	return unavailable(c.do(ctx, "filtering/set_rules", map[string]any{"rules": join(user, forced)}, nil))
 }
@@ -358,6 +433,9 @@ func (c *Client) SetBlocked(ctx context.Context, domain string, block bool) erro
 func unavailable(err error) error {
 	if err == nil {
 		return nil
+	}
+	if e := (httpx.APIError{}); errors.As(err, &e) {
+		return e
 	}
 	return httpx.APIError{Code: http.StatusBadGateway, Msg: err.Error()}
 }

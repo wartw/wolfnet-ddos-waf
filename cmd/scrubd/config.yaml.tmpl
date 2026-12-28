@@ -65,7 +65,7 @@ feeds:
     # 預設使用 https://github.com/sapics/ip-location-db（公眾領域），備用為 https://iptoasn.com
     # country: {url: "https://...", backups: ["https://..."], interval: 24h}
     # asn: {url: "https://...", backups: ["https://..."], interval: 24h}
-  # 外部加密 DNS 的名單，供「強制 DNS」封鎖；啟用 dns_filter 且為 gateway 模式時才會下載。
+  # 外部加密 DNS 的名單，供「強制 DNS」封鎖；gateway 模式時才會下載。
   # 預設使用 https://github.com/dibdot/DoH-IP-blocklists（GPL-3.0）
   # resolvers:
   #   ipv4: {url: "https://...", backups: ["https://..."], interval: 24h}
@@ -110,7 +110,8 @@ analysis:
   retention_days: 180                 # 每小時統計的保存天數
   reports: [daily, weekly, monthly]   # 自動產生的報表；不需要時改為 []
 
-# ── DNS 過濾：由同一台主機上的 AdGuard Home 負責，本系統監看並提供操作 ──
+# ── DNS 過濾：由附帶的 AdGuard Home 執行，在管理介面開關與設定，這裡不必修改 ──
+# 只有想改用自行安裝的 AdGuard Home 時，才把 enabled 設為 true 並填寫以下內容；它的執行與更新由您自行負責。
 dns_filter:
   enabled: false
   url: "http://127.0.0.1:3000"
