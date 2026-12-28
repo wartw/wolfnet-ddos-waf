@@ -67,7 +67,11 @@ func main() {
 	}
 	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	path := fs.String("config", config.DefaultPath, "設定檔位置")
-	fs.Parse(os.Args[2:])
+	opts := os.Args[2:]
+	if os.Args[1] == "kernel-setup" && len(opts) > 0 && opts[0] == "run" {
+		opts = opts[1:] // 服務範本只能整串帶入主程式的參數，略過其中的指令名稱
+	}
+	fs.Parse(opts)
 	if err := dispatch(os.Args[1], *path, fs.Args()); err != nil {
 		fmt.Fprintln(os.Stderr, "錯誤：", err)
 		os.Exit(1)

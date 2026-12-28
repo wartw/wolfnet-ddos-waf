@@ -1,6 +1,7 @@
 package main
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"text/template"
@@ -8,6 +9,15 @@ import (
 
 // TestSystemdUnit 確認服務設定可以產生，且啟動前的核心設定使用同一份設定檔。
 func TestSystemdUnit(t *testing.T) {
+	// 產生服務設定的套件只支援少數寫法，用到其他寫法時，安裝會失敗。
+	allowed := regexp.MustCompile(`^\{\{(Description|Path( \| cmdEscape)?|range Arguments|\.( \| cmd)?|end)\}\}$`)
+	for _, unit := range []string{systemdUnit, wanUnit} {
+		for _, a := range regexp.MustCompile(`\{\{.*?\}\}`).FindAllString(unit, -1) {
+			if !allowed.MatchString(a) {
+				t.Errorf("服務範本不支援 %s", a)
+			}
+		}
+	}
 	same := func(s string) string { return s }
 	tm, err := template.New("unit").Funcs(template.FuncMap{"cmd": same, "cmdEscape": same,
 		"Description": func() string { return "d" }, "Path": func() string { return "/bin/scrubd" },
@@ -19,7 +29,7 @@ func TestSystemdUnit(t *testing.T) {
 	if err := tm.Execute(&b, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"ExecStartPre=-+/bin/scrubd kernel-setup -config /etc/scrubd/scrubd.yaml\n",
+	for _, want := range []string{"ExecStartPre=-+/bin/scrubd kernel-setup run -config /etc/scrubd/scrubd.yaml\n",
 		"ExecStart=/bin/scrubd run -config /etc/scrubd/scrubd.yaml\n", "ReadWritePaths=-/etc/scrubd\n"} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("缺少 %q", want)

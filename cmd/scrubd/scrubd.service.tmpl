@@ -26,7 +26,7 @@ NoNewPrivileges=yes
 ExecStartPre=-+/usr/bin/touch /run/xtables.lock
 ReadWritePaths=-/run/xtables.lock
 # 主程式沒有修改核心設定的權限，封包轉送在啟動前依防護範圍準備好
-ExecStartPre=-+{{Path | cmdEscape}} kernel-setup -config {{index Arguments 2 | cmd}}
+ExecStartPre=-+{{Path | cmdEscape}} kernel-setup{{range Arguments}} {{. | cmd}}{{end}}
 # 管理介面會修改設定檔與上傳的憑證
 ReadWritePaths=-/etc/scrubd
 StateDirectory=scrubd
