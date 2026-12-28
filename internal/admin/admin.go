@@ -38,6 +38,7 @@ import (
 	"scrubd/internal/geo"
 	"scrubd/internal/httpx"
 	"scrubd/internal/loginguard"
+	"scrubd/internal/netguard"
 	"scrubd/internal/notify"
 	"scrubd/internal/platform"
 	"scrubd/internal/policy"
@@ -82,6 +83,7 @@ type Deps struct {
 	SDWAN    *sdwan.Manager
 	QoS      *qos.Manager
 	Ports    *autoopen.Manager
+	Netguard *netguard.Manager
 	Gateway  bool
 	Events   *core.Events
 	Log      *audit.Log
@@ -206,6 +208,7 @@ func (s *Server) routes() http.Handler {
 	view("GET /api/reports/{id}/{format}", s.downloadReport)
 	view("GET /api/syslog", s.getSyslog)
 	view("GET /api/sdwan", s.getSDWAN)
+	s.netguardRoutes(view, admin)
 
 	admin("POST /api/blocks", s.addBlock)
 	admin("POST /api/blocks/remove", s.removeBlock)
@@ -364,7 +367,7 @@ func (s *Server) whoami(c call) (any, error) {
 		"backend": s.d.Backend.Name(), "caps": s.d.Backend.Caps(), "dry_run": s.d.Guard.DryRun(),
 		"features": map[string]bool{"scrub": s.d.Engine != nil, "engine": s.d.Modes != nil, "policy": s.d.Policy != nil, "feeds": s.d.Feeds != nil,
 			"web": s.d.Web != nil, "certs": s.d.Certs != nil || s.d.Web != nil, "bastion": s.d.Bastion != nil, "dns": s.d.DNS != nil, "dhcp": s.d.DHCP != nil, "samples": s.d.Samples != nil, "apps": s.d.Apps != nil, "inspect": s.d.Inspect != nil, "geo": s.d.Geo != nil,
-			"cases": s.d.Cases != nil, "edr": s.d.EDR != nil, "notify": s.d.Notify != nil, "analysis": s.d.Analysis != nil, "vulns": s.d.Vulns != nil, "syslog": s.d.Syslog != nil, "sdwan": s.d.SDWAN != nil, "qos": s.d.QoS != nil},
+			"cases": s.d.Cases != nil, "edr": s.d.EDR != nil, "notify": s.d.Notify != nil, "analysis": s.d.Analysis != nil, "vulns": s.d.Vulns != nil, "syslog": s.d.Syslog != nil, "sdwan": s.d.SDWAN != nil, "qos": s.d.QoS != nil, "netguard": s.d.Netguard != nil},
 	}, nil
 }
 
