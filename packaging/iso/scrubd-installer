@@ -509,6 +509,9 @@ EOF
     mkdir -p "$T/etc/default/grub.d"
     echo "GRUB_CMDLINE_LINUX=\"\$GRUB_CMDLINE_LINUX root=ZFS=$DATASET\"" >"$T/etc/default/grub.d/60-scrubd-zfs.cfg"
   fi
+  # 開機選單用文字輸出：圖形選單會切換解析度，在 UEFI 下讓不載入顯示驅動的救援模式變成黑畫面。
+  mkdir -p "$T/etc/default/grub.d"
+  echo 'GRUB_TERMINAL=console' >"$T/etc/default/grub.d/60-scrubd-terminal.cfg"
   in_target update-initramfs -c -k all
   case $(uname -m) in aarch64) efi_target=arm64-efi ;; *) efi_target=x86_64-efi ;; esac
   # 開機紀錄只會留下最後一筆，因此倒序安裝，讓第一顆硬碟成為預設。
@@ -539,6 +542,7 @@ EOF
   fi
   in_target update-grub
   grep -q '^\s*linux' "$T/boot/grub/grub.cfg"
+  grep -q '^terminal_output console' "$T/boot/grub/grub.cfg"
 }
 
 # release_target 卸載新系統，讓陣列與 ZFS 乾淨關閉。
