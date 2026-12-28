@@ -40,8 +40,11 @@ class VM:
         cmd = ["qemu-system-x86_64", "-m", "4096", "-smp", "2", "-display", "none", "-vga", "std",
                "-serial", "stdio", "-monitor", f"unix:{self.monitor},server,nowait",
                # 使用者模式網路：10.0.2.0/24，主機為 10.0.2.2；靜態 IP 用 10.0.2.50。
-               "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{PORT}-{args.ip}:9443",
-               "-device", "virtio-net-pci,netdev=n0,mac=52:54:00:12:34:56"]
+               "-netdev", "user,id=n0" + ("" if args.net == "router" else f",hostfwd=tcp:127.0.0.1:{PORT}-{args.ip}:9443"),
+               "-device", "virtio-net-pci,netdev=n0,mac=52:54:00:12:34:56,addr=0x10"]
+        if args.net == "router":  # 第二張網路卡當作內網 10.0.3.0/24，只能從這裡開啟管理介面
+            cmd += ["-netdev", f"user,id=n1,net=10.0.3.0/24,hostfwd=tcp:127.0.0.1:{PORT}-{args.ip}:9443",
+                    "-device", "virtio-net-pci,netdev=n1,mac=52:54:00:12:34:57,addr=0x11"]
         cmd += ["-enable-kvm", "-cpu", "host"] if SLOW == 1 else ["-cpu", "max"]
         if args.firmware == "uefi":
             # 使用內建微軟憑證並開啟安全開機的韌體，確認簽章有效。
@@ -139,14 +142,22 @@ def install(vm, args):
     for _ in range(order.index(args.layout)):
         vm.send("\x1b[B")
     vm.send("\r")
+    if args.net == "router":
+        vm.wait("3/4 外網網路卡")
+        vm.send("\r")
+        vm.wait("3/4 內網網路卡")
+        vm.send("\r")
     vm.wait("3/4 網路設定")
-    if args.net == "static":
+    if args.net == "router":
+        # 外網用 DHCP，內網填 IP；管理來源留空時只允許內網。
+        vm.send("\x1b[B" * 4 + "10.0.3.1/24\r")
+    elif args.net == "static":
         # 先填錯誤的閘道，確認會被擋下。
         vm.send("10.0.2.50/24\x1b[B192.0.2.1\x1b[B10.0.2.3\r")
         vm.wait("不在 10.0.2.0/24 網段")
         vm.send("\r")
         vm.wait("3/4 網路設定")
-        vm.send("\x1b[B" + "\x7f" * 20 + "10.0.2.2\x1b[B\x1b[B10.0.2.0/24\r")
+        vm.send("\x1b[B" + "\x1b[3~" * 20 + "\x7f" * 20 + "10.0.2.2\x1b[B\x1b[B10.0.2.0/24\r")
     else:
         vm.send("\r")
     vm.wait("4/4 主機名稱")
@@ -205,9 +216,9 @@ def main():
     a.add_argument("--layout", required=True)
     a.add_argument("--disks", type=int, default=1)
     a.add_argument("--firmware", choices=["bios", "uefi"], default="bios")
-    a.add_argument("--net", choices=["dhcp", "static"], default="dhcp")
+    a.add_argument("--net", choices=["dhcp", "static", "router"], default="dhcp")
     args = a.parse_args()
-    args.ip = "10.0.2.50" if args.net == "static" else "10.0.2.15"
+    args.ip = {"static": "10.0.2.50", "router": "10.0.3.1", "dhcp": "10.0.2.15"}[args.net]
     OUT.mkdir(exist_ok=True)
     work = pathlib.Path(os.environ.get("TMPDIR", "/var/tmp"))
     disks = []

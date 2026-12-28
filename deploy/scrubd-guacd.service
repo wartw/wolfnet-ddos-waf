@@ -1,0 +1,41 @@
+# 堡壘機的 RDP 用戶端（Apache Guacamole guacd）。
+# 使用官方映像檔的內容，與主機隔離在自己的根目錄，以臨時的低權限帳號執行，只接受本機連線。
+[Unit]
+Description=scrubd 堡壘機 RDP 元件（guacd）
+After=network.target
+
+[Service]
+RootDirectory=/usr/local/lib/scrubd/guacd
+MountAPIVFS=yes
+BindReadOnlyPaths=/etc/resolv.conf
+ExecStart=/opt/guacamole/sbin/guacd -f -b 127.0.0.1 -l 4822
+Environment=LD_LIBRARY_PATH=/opt/guacamole/lib LC_ALL=C.UTF-8 HOME=/tmp
+Restart=always
+RestartSec=5
+
+DynamicUser=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=2G
+TasksMax=1024
+
+[Install]
+WantedBy=multi-user.target

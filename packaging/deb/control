@@ -3,7 +3,7 @@ Version: @VERSION@
 Architecture: @ARCH@
 Maintainer: wolfnet-ddos-waf <noreply@github.com>
 Installed-Size: @SIZE@
-Depends: nftables, iproute2, ca-certificates, kmod, procps, systemd, systemd-timesyncd | time-daemon, suricata, suricata-update
+Depends: nftables, iproute2, ca-certificates, kmod, procps, systemd, systemd-timesyncd | time-daemon, xz-utils, suricata, suricata-update
 Recommends: ppp
 Section: net
 Priority: optional

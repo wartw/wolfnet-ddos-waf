@@ -105,6 +105,35 @@ jobs:
           arch=$(dpkg --print-architecture)
           sudo packaging/deb/test.sh deb/deb-old/*_"$arch".deb deb/deb/*_"$arch".deb
 
+  test-distro:
+    name: 測試 ${{ matrix.name }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Rocky 8, kind: tarball, url: "https://dl.rockylinux.org/pub/rocky/8/images/x86_64/Rocky-8-GenericCloud-Base.latest.x86_64.qcow2" }
+          - { name: Rocky 9, kind: tarball, url: "https://dl.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud-Base.latest.x86_64.qcow2" }
+          - { name: Rocky 10, kind: tarball, url: "https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base.latest.x86_64.qcow2" }
+          - { name: Debian 12, kind: deb, url: "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2" }
+          - { name: Debian 13, kind: deb, url: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2" }
+          - { name: Ubuntu 26.04, kind: deb, url: "https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-amd64.img" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.kind }}
+          path: pkg
+      - name: 在虛擬機安裝、檢查、移除
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils
+          sudo chmod 666 /dev/kvm
+          packaging/test-distro.sh "${{ matrix.url }}" pkg/*${{ matrix.kind == 'deb' && '_amd64.deb' || '.tar.gz' }}
+
   iso:
     name: 製作 ISO（${{ matrix.arch }}）
     needs: build
@@ -149,10 +178,10 @@ jobs:
         include:
           - { layout: ext4, disks: 1, firmware: bios, net: dhcp }
           - { layout: raid1, disks: 2, firmware: uefi, net: static }
-          - { layout: raid5, disks: 3, firmware: bios, net: dhcp }
+          - { layout: raid5, disks: 3, firmware: bios, net: router }
           - { layout: raid10, disks: 4, firmware: uefi, net: dhcp }
           - { layout: zfs, disks: 1, firmware: uefi, net: dhcp }
-          - { layout: zfs-mirror, disks: 2, firmware: uefi, net: static }
+          - { layout: zfs-mirror, disks: 2, firmware: uefi, net: router }
           - { layout: zfs-raidz1, disks: 3, firmware: bios, net: dhcp }
           - { layout: zfs-raidz2, disks: 4, firmware: bios, net: dhcp }
     steps:
@@ -180,7 +209,7 @@ jobs:
 
   release:
     name: 發行
-    needs: [build, test-deb, test-iso]
+    needs: [build, test-deb, test-distro, test-iso]
     if: needs.build.outputs.release == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30

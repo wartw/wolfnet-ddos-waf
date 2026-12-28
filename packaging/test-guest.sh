@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# 在測試用的虛擬機內執行：安裝、檢查各元件、移除。會更動系統，不要在正式主機執行。
+# 用法：sudo test-guest.sh <scrubd 的 .tar.gz 或 .deb>
+set -Eeuo pipefail
+export PATH=$PATH:/usr/local/bin:/usr/sbin
+trap 'echo "::error::第 $LINENO 行失敗"; journalctl --no-pager -n 80 -u "scrubd*"; command -v ausearch >/dev/null && ausearch -m avc -ts boot 2>/dev/null | tail -n 20' ERR
+
+ok() { local what=$1; shift; "$@" || { echo "::error::$what"; return 1; }; echo "通過：$what"; }
+
+echo "== 安裝"
+case $1 in
+  *.deb) apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y "$1" >/tmp/install.log 2>&1 || { tail -n 60 /tmp/install.log; exit 1; } ;;
+  *) mkdir /tmp/x; tar xzf "$1" -C /tmp/x; /tmp/x/scrubd/install.sh </dev/null >/tmp/install.log 2>&1 || { tail -n 60 /tmp/install.log; exit 1; } ;;
+esac
+grep -E '==>|警告' /tmp/install.log
+ok "服務執行中" systemctl is-active --quiet scrubd scrubd-wan
+ok "管理介面有回應" curl -ksSf -o /dev/null https://127.0.0.1:9443/
+ok "guacd 執行中" systemctl is-active --quiet scrubd-guacd
+ok "guacd 可載入 RDP 模組" python3 -c 'import socket
+s = socket.create_connection(("127.0.0.1", 4822), 5); s.settimeout(10); s.sendall(b"6.select,3.rdp;"); assert s.recv(100).startswith(b"4.args,")'
+ok "設定檔指向 Suricata" grep -q 'eve_file: "/var/log/scrubd-suricata/eve.json"' /etc/scrubd/scrubd.yaml
+
+echo "== Suricata 規則與告警"
+for _ in $(seq 120); do systemctl is-active --quiet scrubd-suricata && break; sleep 3; done
+ok "Suricata 執行中" systemctl is-active --quiet scrubd-suricata
+ok "不是以 root 執行" test "$(ps -o user= -p "$(systemctl show -p MainPID --value scrubd-suricata)")" != root
+# 這個網站專門用來測試入侵偵測：回應內容會觸發公開規則 2100498。載入規則約需一分鐘，因此重試。
+for _ in $(seq 60); do
+  curl -sS -m 10 -o /dev/null http://testmynids.org/uid/index.html || true
+  sleep 3
+  grep -qs '"signature_id":2100498' /var/log/scrubd-suricata/eve.json && break
+done
+ok "偵測到測試攻擊" grep -q '"signature_id":2100498' /var/log/scrubd-suricata/eve.json
+ok "scrubd 正在讀取告警" bash -c 'ls -l /proc/$(systemctl show -p MainPID --value scrubd)/fd | grep -q scrubd-suricata/eve.json'
+
+echo "== 移除"
+case $1 in *.deb) apt-get remove -y scrubd >/dev/null ;; *) /tmp/x/scrubd/install.sh --uninstall ;; esac
+ok "服務已移除" bash -c '! ls /etc/systemd/system/scrubd* 2>/dev/null | grep -q .'
+ok "設定仍保留" test -s /etc/scrubd/scrubd.yaml
+echo "全部通過"

@@ -26,7 +26,12 @@ build() {
 for a in "${ARCHES[@]}"; do
   build linux "$a" scrubd
   # GPU 服務只支援 64 位元。
-  case $a in amd64 | arm64) build linux "$a" scrubd-gpu ;; esac
+  # guacd 的官方映像檔也只有這兩種。
+  case $a in
+    amd64 | arm64)
+      build linux "$a" scrubd-gpu
+      python3 packaging/guacd.py "$a" "dist/guacd-linux-$a.tar.xz" ;;
+  esac
 done
 # 主機代理供其他機器下載，因此每種平台都要編譯，與本機的 CPU 無關。
 for a in amd64 arm64 armv7 386; do build linux "$a" scrubd-agent; done

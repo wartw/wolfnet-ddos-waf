@@ -26,6 +26,12 @@ ok "管理介面有回應" curl -ksSf -o /dev/null https://127.0.0.1:9443/
 ok "設定檔指向 Suricata" grep -q 'eve_file: "/var/log/scrubd-suricata/eve.json"' "$CONF"
 ok "發行版的 Suricata 服務已停用" bash -c '! systemctl is-active --quiet suricata'
 
+echo "== 堡壘機 RDP 元件"
+ok "guacd 執行中" systemctl is-active --quiet scrubd-guacd
+ok "guacd 可載入 RDP 模組" python3 -c 'import socket
+s = socket.create_connection(("127.0.0.1", 4822), 5); s.settimeout(10); s.sendall(b"6.select,3.rdp;"); assert s.recv(100).startswith(b"4.args,")'
+ok "guacd 只聽本機" bash -c '! ss -Hltn "sport = :4822" | grep -vq 127.0.0.1'
+
 echo "== Suricata 規則與告警"
 for _ in $(seq 120); do systemctl is-active --quiet scrubd-suricata && break; sleep 3; done
 ok "Suricata 執行中" systemctl is-active --quiet scrubd-suricata
@@ -39,6 +45,11 @@ for _ in $(seq 10); do
 done
 ok "偵測到測試攻擊" grep -q '"signature_id":2100498' /var/log/scrubd-suricata/eve.json
 ok "scrubd 正在讀取告警" bash -c 'ls -l /proc/$(systemctl show -p MainPID --value scrubd)/fd | grep -q scrubd-suricata/eve.json'
+
+v=$(suricata -V | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
+for host in rules.emergingthreats.net rules.emergingthreatspro.com; do
+  ok "規則來源 $host 可用" curl -fsSIL -m 60 -o /dev/null "https://$host/open/suricata-$v/emerging.rules.tar.gz"
+done
 
 echo "== 升級"
 sed -i 's/^  strikes: 3 /  strikes: 4 /' "$CONF"

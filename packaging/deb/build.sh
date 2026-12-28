@@ -24,14 +24,15 @@ for arch in "$@"; do
 
   # 安裝、升級、備份與復原都沿用 install.sh，套件只負責帶檔案與呼叫它。
   install -m 755 deploy/install.sh "$lib/install.sh"
-  install -m 644 deploy/99-scrubd.conf deploy/scrubd-gpu.service deploy/scrubd-gpu.socket deploy/scrubd-suricata*.{service,timer} "$lib/deploy/"
+  install -m 644 deploy/99-scrubd.conf deploy/scrubd-gpu.service deploy/scrubd-gpu.socket deploy/scrubd-suricata*.{service,timer} deploy/scrubd-guacd.service "$lib/deploy/"
   install -m 755 deploy/scrubd-suricata "$lib/deploy/"
   # 專用主機（安裝光碟）的登入限制設定。
   if [[ -f deploy/appliance.sh ]]; then install -m 755 deploy/appliance.sh "$lib/deploy/"; fi
   install -m 755 "dist/scrubd-linux-$arch" "$lib/dist/"
   if [[ -f dist/scrubd-gpu-linux-$arch ]]; then install -m 755 "dist/scrubd-gpu-linux-$arch" "$lib/dist/"; fi
+  if [[ -f dist/guacd-linux-$arch.tar.xz ]]; then install -m 644 "dist/guacd-linux-$arch.tar.xz" "$lib/dist/"; fi
   install -m 644 dist/scrubd-agent-* "$lib/dist/"
-  (cd "$lib/dist" && sha256sum -- scrubd-* >SHA256SUMS && chmod 644 SHA256SUMS)
+  (cd "$lib/dist" && sha256sum -- * >SHA256SUMS && chmod 644 SHA256SUMS)
   install -m 755 packaging/deb/scrubd-setup "$root/usr/sbin/scrubd-setup"
   install -m 644 packaging/deb/scrubd-firstboot.service "$root/usr/lib/systemd/system/"
   install -m 644 README.md THIRD_PARTY.md "$doc/"

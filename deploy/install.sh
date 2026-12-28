@@ -26,6 +26,9 @@ readonly IDS_BIN=/usr/local/sbin/scrubd-suricata   # 本系統專用的 Suricata
 readonly IDS_EVE=/var/log/scrubd-suricata/eve.json
 readonly IDS_MIN_KB=1800000                        # 載入完整規則約需 1 GB，記憶體太小時不安裝
 
+readonly RDP_ROOT=/usr/local/lib/scrubd/guacd   # 堡壘機 RDP 元件，自成一個根目錄
+readonly RDP_UNIT=/etc/systemd/system/scrubd-guacd.service
+
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ACTION=install
 GATEWAY=0
@@ -169,6 +172,8 @@ pkg_for() {
     ppp:*) echo ppp ;;
     tc:dnf | tc:yum) echo iproute-tc ;;
     tc:*) echo iproute2 ;;
+    xz:apt-get) echo xz-utils ;;
+    xz:*) echo xz ;;
     pppoe:dnf | pppoe:yum) echo "kernel-modules-extra-$(uname -r)" ;;
     pppoe:apt-get) echo "linux-modules-extra-$(uname -r)" ;;
     module:dnf | module:yum) echo "kernel-modules-$(uname -r)" ;;
@@ -212,9 +217,10 @@ missing_needs() {
   kernel_ready || echo module
 }
 
-# optional_needs 列出 PPPoE 撥號與 QoS 缺少的功能；缺少時其他功能不受影響。
+# optional_needs 列出 PPPoE 撥號、QoS 與 RDP 缺少的功能；缺少時其他功能不受影響。
 optional_needs() {
   have tc && have ip || echo tc
+  have xz || echo xz
   have pppd || echo ppp
   has_module pppoe || echo pppoe
 }
@@ -463,13 +469,50 @@ remove_ids() {
   rm -f -- "$IDS_BIN" /etc/systemd/system/scrubd-suricata{,-rules,-refresh}.service /etc/systemd/system/scrubd-suricata-refresh.timer
 }
 
-# ensure_ppp 補齊 PPPoE 撥號需要的套件。並非每台主機都用得到，因此失敗時只提醒。
+# install_rdp 安裝堡壘機 RDP 需要的 guacd。設定檔預設就指向 127.0.0.1:4822，不需要再填。
+# 發行版套件太舊且有已知漏洞，因此使用隨附的官方版本；失敗不影響其他功能。
+install_rdp() {
+  local dir=$HERE dist=${PAYLOAD%/*} name sum
+  [[ -f $dir/scrubd-guacd.service ]] || dir=$HERE/deploy
+  name=guacd-${PAYLOAD##*/scrubd-}.tar.xz
+  if [[ ! -f $dist/$name || ! -f $dir/scrubd-guacd.service ]]; then info "這個 CPU 沒有隨附 guacd，需要 RDP 時請自行安裝"; return 0; fi
+  sum=$(awk -v f="$name" '$2 == f || $2 == "*" f { print $1 }' "$dist/SHA256SUMS")
+  [[ $(sha256sum "$dist/$name" | cut -d' ' -f1) == "$sum" ]] || die "$name 的雜湊值不符，請重新下載"
+  # 內容相同就不重新啟動，避免中斷使用中的遠端桌面。
+  if [[ -f $RDP_UNIT && $(cat "$RDP_ROOT.sum" 2>/dev/null) == "$sum" ]] && cmp -s "$dir/scrubd-guacd.service" "$RDP_UNIT"; then return 0; fi
+  if [[ ! -f $RDP_UNIT ]] && listening 127.0.0.1:4822; then info "4822 埠已有 guacd 在執行，沿用現有的"; return 0; fi
+  if ! { install -d -m 755 "${RDP_ROOT%/*}" && rm -rf -- "$RDP_ROOT.new" && install -d -m 755 "$RDP_ROOT.new" &&
+    tar -xJf "$dist/$name" -C "$RDP_ROOT.new" --no-same-owner && chmod -R u=rwX,go=rX "$RDP_ROOT.new"; }; then
+    rm -rf -- "$RDP_ROOT.new"
+    warn "無法解開 guacd，暫時不能使用堡壘機的 RDP；其他功能不受影響"
+    return 0
+  fi
+  systemctl stop scrubd-guacd.service 2>/dev/null || true
+  rm -rf -- "$RDP_ROOT"
+  mv "$RDP_ROOT.new" "$RDP_ROOT"
+  echo "$sum" >"$RDP_ROOT.sum"
+  install -m 644 "$dir/scrubd-guacd.service" "$RDP_UNIT"
+  # SELinux：讓 systemd 可以執行這個目錄內的程式。
+  if have chcon && [[ -e /sys/fs/selinux/enforce ]]; then chcon -R -t bin_t "$RDP_ROOT" || true; fi
+  systemctl daemon-reload
+  if ! systemctl enable --quiet --now scrubd-guacd.service; then warn "guacd 無法啟動，暫時不能使用堡壘機的 RDP；請執行 journalctl -u scrubd-guacd 檢查"; fi
+}
+
+# remove_rdp 移除 guacd。
+remove_rdp() {
+  [[ -f $RDP_UNIT ]] || return 0
+  systemctl disable --quiet --now scrubd-guacd.service 2>/dev/null || true
+  rm -rf -- "$RDP_ROOT" "$RDP_ROOT.sum" "$RDP_UNIT"
+  rmdir "${RDP_ROOT%/*}" 2>/dev/null || true
+}
+
+# ensure_ppp 補齊 PPPoE 撥號、QoS 與 RDP 需要的套件。並非每台主機都用得到，因此失敗時只提醒。
 ensure_ppp() {
   local need pkg lost
   for need in $(optional_needs); do
     pkg=$(pkg_for "$need")
     if [[ -z $pkg || -z $PM ]] || ! pkg_install "$pkg"; then
-      if [[ $need == tc ]]; then lost="QoS 頻寬分配"; else lost="PPPoE 撥號"; fi
+      case $need in tc) lost="QoS 頻寬分配" ;; xz) lost="堡壘機的 RDP" ;; *) lost="PPPoE 撥號" ;; esac
       warn "無法安裝 ${pkg:-$need}，暫時不能使用 $lost；其他功能不受影響"
     fi
   done
@@ -734,6 +777,7 @@ do_uninstall() {
   if [[ -f $UNIT && -x $BIN ]]; then "$BIN" service uninstall >/dev/null; fi
   remove_gpu
   remove_ids
+  remove_rdp
   rm -f -- "$UNIT" "$WAN_UNIT" "$WAN_SYSCTL" "$BIN" "$AGENTS"/scrubd-agent-*
   rmdir "$AGENTS" "${AGENTS%/*}" 2>/dev/null || true
   if [[ $(readlink "$LINK" 2>/dev/null) == "$BIN" ]]; then rm -f -- "$LINK"; fi
@@ -766,6 +810,7 @@ keep_current() {
   fi
   ((WAS_ACTIVE)) || warn "服務目前沒有執行。啟動請執行：sudo systemctl start scrubd"
   install_gpu
+  install_rdp
   install_ids
   if ((CONF_CHANGED && WAS_ACTIVE)); then
     info "重新啟動 scrubd，接上封包規則偵測"
@@ -810,6 +855,7 @@ do_install() {
   if [[ ! -f $CONF ]]; then create_config; fresh=1; fi
   if ((GATEWAY)); then enable_gateway; fi
   link_command
+  install_rdp
   install_ids
   "$BIN" check >/dev/null
   install_unit

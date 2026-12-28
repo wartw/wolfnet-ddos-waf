@@ -132,23 +132,27 @@ refresh() {
   fi
 }
 
-# update_rules 下載 ET Open 免費規則；由低權限的 scrubd-suricata-rules 服務執行。
+# update_rules 下載 ET Open 免費規則；由低權限的 scrubd-suricata-rules 服務執行。主要來源失敗時改用備用來源。
 update_rules() {
-  local common=(--no-test --no-reload --data-dir "$STATE" --output "$STATE/new" --suricata-conf /dev/null) v
-  common+=(--disable-conf /dev/null --enable-conf /dev/null --modify-conf /dev/null --drop-conf /dev/null)
-  rm -rf -- "$STATE/new"
-  if ! suricata-update update "${common[@]}" --url "https://rules.emergingthreats.net/open/suricata-%(__version__)s/emerging.rules.tar.gz"; then
-    echo "主要來源無法使用，改用備用來源"
-    suricata-update update "${common[@]}" --url "https://rules.emergingthreatspro.com/open/suricata-%(__version__)s/emerging.rules.tar.gz"
-  fi
-  # 內容明顯不完整時不採用，避免更新失敗後失去偵測能力。
-  v=$(grep -c '^alert ' "$STATE/new/suricata.rules" || true)
-  ((v >= 10000)) || { echo "規則只有 $v 條，不採用" >&2; exit 1; }
-  mkdir -p "${RULES%/*}"
-  mv -f "$STATE/new/suricata.rules" "$RULES"
-  if [[ -f $STATE/new/classification.config ]]; then mv -f "$STATE/new/classification.config" "$STATE/"; fi
-  touch "$RULES"
-  echo "已更新 $v 條規則"
+  local host version n
+  version=$(suricata -V | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
+  for host in rules.emergingthreats.net rules.emergingthreatspro.com; do
+    rm -rf -- "$STATE/new"
+    # suricata-update 下載失敗時仍可能回報成功，因此一律以規則數量判斷。
+    suricata-update update --quiet --no-test --no-reload --data-dir "$STATE" --output "$STATE/new" --suricata-conf /dev/null \
+      --disable-conf /dev/null --enable-conf /dev/null --modify-conf /dev/null --drop-conf /dev/null \
+      --url "https://$host/open/suricata-$version/emerging.rules.tar.gz" || true
+    n=$(grep -cs '^alert ' "$STATE/new/suricata.rules" || true)
+    if ((n >= 10000)); then
+      mkdir -p "${RULES%/*}"
+      mv -f "$STATE/new/suricata.rules" "$RULES"
+      touch "$RULES"
+      echo "已從 $host 更新 $n 條規則"
+      return 0
+    fi
+    echo "$host 只提供 ${n:-0} 條規則，不採用" >&2
+  done
+  return 1
 }
 
 case ${1:-} in

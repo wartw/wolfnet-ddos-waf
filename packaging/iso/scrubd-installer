@@ -151,11 +151,26 @@ check_net() {
   LANG_EN=$([[ ${TERM:-linux} == linux ]] && echo 1) python3 -I - "$@" <<'PY'
 import ipaddress, json, os, re, sys
 
-nic, addr, gateway, dns, allow = (s.strip() for s in sys.argv[1:6])
+nic, addr, gateway, dns, allow, lan_nic, lan = (s.strip() for s in sys.argv[1:8])
 
 
 def fail(zh, en):
     sys.exit(en if os.environ.get("LANG_EN") else zh)
+
+
+def host(text, zh, en):
+    """檢查主機的 IP 與遮罩。"""
+    try:
+        iface = ipaddress.ip_interface(text)
+    except ValueError:
+        fail(f"{zh}格式不正確：{text}\n範例：192.168.1.10/24", f"Invalid {en}: {text}\nExample: 192.168.1.10/24")
+    net = iface.network
+    if "/" not in text:
+        fail(f"{zh}後面要加上遮罩，例如 192.168.1.10/24", f"Add the prefix length to the {en}, for example 192.168.1.10/24")
+    if iface.ip.is_loopback or iface.ip.is_multicast or iface.ip.is_unspecified or (
+            iface.version == 4 and net.prefixlen < 31 and iface.ip in (net.network_address, net.broadcast_address)):
+        fail(f"{iface.ip} 不能當作主機的 IP", f"{iface.ip} cannot be used as a host address")
+    return iface
 
 
 servers = []
@@ -173,16 +188,8 @@ if not addr:
     if servers:
         cfg["dhcp4-overrides"] = {"use-dns": False}
 else:
-    try:
-        iface = ipaddress.ip_interface(addr)
-    except ValueError:
-        fail(f"IP 格式不正確：{addr}\n範例：192.168.1.10/24", f"Invalid IP: {addr}\nExample: 192.168.1.10/24")
+    iface = host(addr, "外網 IP ", "WAN IP")
     net = iface.network
-    if "/" not in addr:
-        fail("IP 後面要加上遮罩，例如 192.168.1.10/24", "Add the prefix length, for example 192.168.1.10/24")
-    if iface.ip.is_loopback or iface.ip.is_multicast or iface.ip.is_unspecified or (
-            iface.version == 4 and net.prefixlen < 31 and iface.ip in (net.network_address, net.broadcast_address)):
-        fail(f"{iface.ip} 不能當作主機的 IP", f"{iface.ip} cannot be used as a host address")
     cfg["dhcp4"] = False
     cfg["addresses"] = [str(iface)]
     if gateway:
@@ -205,41 +212,71 @@ for s in re.split(r"[\s,]+", allow):
         if n.prefixlen == 0:
             fail("管理來源不可填所有網路；不限制時請留空", "Leave admin sources empty instead of allowing everything")
         sources.append({"prefix": str(n), "note": "安裝時設定"})
+cards = {nic: cfg}
+if lan_nic != "-":
+    if not lan:
+        fail("請填寫內網 IP，例如 192.168.1.1/24。\n不使用內網時，請返回並選擇「不設定」。", "Enter the LAN IP, or go back and skip the LAN card.")
+    inside = host(lan, "內網 IP ", "LAN IP")
+    if addr and iface.version == inside.version and net.overlaps(inside.network):
+        fail(f"內網 {inside.network} 與外網 {net} 重疊，請改用不同網段", f"LAN {inside.network} overlaps WAN {net}")
+    cards[lan_nic] = {"dhcp4": False, "optional": True, "addresses": [str(inside)]}
+    # 管理介面不應該預設對外網開放。
+    if not sources:
+        sources.append({"prefix": str(inside.network), "note": "內網（安裝時設定）"})
 # 管理介面的登入限制，格式與 WEB 介面「系統 → 登入限制」相同。
 with open("/run/scrubd-access.json", "w") as f:
     if sources:
         json.dump({"settings": {"allow": sources}, "bans": []}, f)
 # JSON 也是合法的 YAML，不需要自行處理跳脫字元。
-print(json.dumps({"network": {"version": 2, "renderer": "networkd", "ethernets": {nic: cfg}}}, indent=2))
+print(json.dumps({"network": {"version": 2, "renderer": "networkd", "ethernets": cards}}, indent=2))
 PY
 }
 
-# pick_network 選擇網路卡並填寫 IP、閘道與 DNS，結果存入 NIC、ADDR、GATEWAY、DNS、ALLOW、NETPLAN。
+# pick_nic 選擇一張網路卡並輸出名稱：pick_nic <標題> <說明> <目前的選擇> <網路卡...>。
+pick_nic() {
+  local title=$1 text=$2 now=$3 items=() n
+  shift 3
+  for n in "$@"; do
+    if [[ $n == - ]]; then items+=(- "$(t '不設定，安裝後再從管理介面設定' 'Skip, configure later')"); else items+=("$n" "$(nic_label "$n")"); fi
+  done
+  ui --title "$title" --ok-label "$(t 下一步 Next)" --cancel-label "$(t 返回 Back)" --default-item "$now" --menu "$text" 18 76 9 "${items[@]}"
+}
+
+# pick_network 選擇外網與內網的網路卡並填寫位址，
+# 結果存入 NIC、ADDR、GATEWAY、DNS、LAN_NIC、LAN、ALLOW、NETPLAN。
 pick_network() {
-  local nics=() items=() n out
+  local nics=() rest=() n out form
   mapfile -t nics < <(list_nics)
   if ((${#nics[@]} == 0)); then
-    NIC="" NETPLAN="" ADDR="" GATEWAY="" DNS="" ALLOW=""
-    : >/run/scrubd-access.json
-    alert "$(t '找不到網路卡，安裝後需要自行設定網路。' 'No network card found. Configure networking after installation.')"
-    return 0
-  fi
-  NIC=${nics[0]}
-  if ((${#nics[@]} > 1)); then
-    for n in "${nics[@]}"; do items+=("$n" "$(nic_label "$n")"); done
-    NIC=$(ui --title "$(t '3/4 管理用網路卡' '3/4 Management network card')" --ok-label "$(t 下一步 Next)" --cancel-label "$(t 返回 Back)" \
-      --menu "$(t '選擇用來管理這台主機的網路卡，其他網路卡安裝後再設定。' 'Pick the card used to manage this host.')" 18 76 9 "${items[@]}") || return 1
+    alert "$(t '找不到網路卡。本系統只能從網路操作，請先安裝網路卡。' 'No network card found. This system is managed over the network.')"
+    return 1
   fi
   while :; do
-    out=$(ui --title "$(t "3/4 網路設定（$NIC）" "3/4 Network ($NIC)")" --ok-label "$(t 下一步 Next)" --cancel-label "$(t 返回 Back)" \
-      --form "$(t 'IP 留空代表自動取得（DHCP）。DNS 與管理來源可填多個，以逗號分隔。\n管理來源：可以開啟管理介面的 IP 或網段，留空代表不限制。' 'Leave IP empty for DHCP. Separate multiple entries with commas.\nAdmin from: addresses allowed to open the web console, empty = any.')" 16 76 5 \
-      "$(t 'IP/遮罩' 'IP/prefix')" 1 2 "$ADDR" 1 14 45 60 \
-      "$(t 閘道 Gateway)" 2 2 "$GATEWAY" 2 14 45 60 \
-      "DNS" 3 2 "$DNS" 3 14 45 200 \
-      "$(t 管理來源 'Admin from')" 4 2 "$ALLOW" 4 14 45 400) || return 1
-    { read -r ADDR; read -r GATEWAY; read -r DNS; read -r ALLOW; } <<<"$out"
-    if NETPLAN=$(check_net "$NIC" "$ADDR" "$GATEWAY" "$DNS" "$ALLOW" 2>/run/scrubd-net.err); then return 0; fi
-    alert "$(</run/scrubd-net.err)"
+    NIC=${NIC:-${nics[0]}}
+    if ((${#nics[@]} > 1)); then
+      NIC=$(pick_nic "$(t '3/4 外網網路卡' '3/4 WAN card')" "$(t '選擇接到電信業者或上游路由器的網路卡。\n分不清楚時，可以拔插網路線，再返回重新進入這一頁查看接線狀態。' 'Pick the card connected to your provider or upstream router.')" "$NIC" "${nics[@]}") || return 1
+      rest=()
+      for n in "${nics[@]}"; do if [[ $n != "$NIC" ]]; then rest+=("$n"); fi; done
+      if [[ -z $LAN_NIC || $LAN_NIC == "$NIC" ]]; then LAN_NIC=${rest[0]}; fi
+      LAN_NIC=$(pick_nic "$(t '3/4 內網網路卡' '3/4 LAN card')" "$(t '選擇接到內部網路或受保護主機的網路卡。其他網路卡安裝後再設定。' 'Pick the card connected to your internal network.')" "$LAN_NIC" "${rest[@]}" -) || continue
+    else
+      LAN_NIC=-
+    fi
+    while :; do
+      form=("$(t '外網 IP/遮罩' 'WAN IP/prefix')" 1 2 "$ADDR" 1 18 45 60
+        "$(t 外網閘道 'WAN gateway')" 2 2 "$GATEWAY" 2 18 45 60
+        "DNS" 3 2 "$DNS" 3 18 45 200
+        "$(t 管理來源 'Admin from')" 4 2 "$ALLOW" 4 18 45 400)
+      if [[ $LAN_NIC != - ]]; then form+=("$(t '內網 IP/遮罩' 'LAN IP/prefix')" 5 2 "$LAN" 5 18 45 60); fi
+      out=$(ui --title "$(t '3/4 網路設定' '3/4 Network')" --ok-label "$(t 下一步 Next)" --cancel-label "$(t 返回 Back)" \
+        --form "$(t "外網 $NIC，內網 ${LAN_NIC/#-/未設定}。外網 IP 留空代表自動取得（DHCP）。\nDNS 與管理來源可填多個，以逗號分隔。管理來源是可以開啟管理介面的\nIP 或網段；留空時，有內網就只允許內網，沒有內網則不限制。" \
+          "WAN $NIC, LAN $LAN_NIC. Leave the WAN IP empty for DHCP.\nSeparate multiple entries with commas. Admin from: addresses allowed\nto open the web console; empty = LAN only, or any without a LAN.")" 17 76 5 "${form[@]}") || break
+      { read -r ADDR; read -r GATEWAY; read -r DNS; read -r ALLOW; read -r LAN; } <<<"$out"
+      if NETPLAN=$(check_net "$NIC" "$ADDR" "$GATEWAY" "$DNS" "$ALLOW" "$LAN_NIC" "$LAN" 2>/run/scrubd-net.err); then return 0; fi
+      alert "$(</run/scrubd-net.err)"
+    done
+    # 只有一張網路卡時沒有選擇網路卡的頁面，直接回到前一頁。
+    ((${#nics[@]} > 1)) || return 1
   done
 }
 
@@ -270,16 +307,19 @@ pick_account() {
 
 # confirm 列出即將進行的變更，預設停在「返回」。
 confirm() {
-  local d list="" net
+  local d list="" net text
   for d in "${DISKS[@]}"; do list+="  $d  $(disk_label "$d" $(($(<"/sys/block/$d/size") * 512)))\n"; done
-  if [[ -z $NIC ]]; then net=$(t 未設定 none); elif [[ -z $ADDR ]]; then net="$NIC  DHCP"; else net="$NIC  $ADDR  $(t 閘道 gateway) ${GATEWAY:--}"; fi
-  ui --title "$(t 確認安裝 'Confirm')" --colors --defaultno --yes-label "$(t 開始清除並安裝 'Erase and install')" --no-label "$(t 返回 Back)" \
-    --yesno "$(t '\Z1下列硬碟的所有資料會被清除，無法復原：\Zn' '\Z1ALL DATA on these disks will be erased permanently:\Zn')\n$list
+  if [[ -z $ADDR ]]; then net="$NIC  DHCP"; else net="$NIC  $ADDR  $(t 閘道 gateway) ${GATEWAY:--}"; fi
+  text="$(t '\Z1下列硬碟的所有資料會被清除，無法復原：\Zn' '\Z1ALL DATA on these disks will be erased permanently:\Zn')\n$list
 $(t 儲存方式 Storage): $LAYOUT
-$(t 網路 Network): $net
+$(t 外網 WAN): $net
+$(t 內網 LAN): ${LAN_NIC/#-/$(t 未設定 none)}  $LAN
 DNS: ${DNS:-$(t 自動取得 automatic)}
-$(t 管理來源 'Admin from'): ${ALLOW:-$(t 不限制 any)}
-$(t 主機名稱 'Host name'): $HOST" 22 76
+$(t 管理來源 'Admin from'): ${ALLOW:-$(if [[ $LAN_NIC == - ]]; then t 不限制 any; else t 只允許內網 "LAN only"; fi)}
+$(t 主機名稱 'Host name'): $HOST"
+  # dialog 會把一般換行併成同一段，要改成 \n。
+  ui --title "$(t 確認安裝 'Confirm')" --colors --defaultno --yes-label "$(t 開始清除並安裝 'Erase and install')" --no-label "$(t 返回 Back)" \
+    --yesno "${text//$'\n'/\\n}" 22 76
 }
 
 # ── 寫入硬碟 ───────────────────────────────────────────────
@@ -409,10 +449,8 @@ uuid() { blkid -c /dev/null -s UUID -o value "$1"; }
 configure_target() {
   echo "$HOST" >"$T/etc/hostname"
   printf '127.0.0.1 localhost\n127.0.1.1 %s\n\n::1 ip6-localhost ip6-loopback\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\n' "$HOST" >"$T/etc/hosts"
-  if [[ -n $NETPLAN ]]; then
-    mkdir -p "$T/etc/netplan"
-    (umask 077; printf '# 由安裝光碟產生。修改後執行 sudo netplan apply。\n%s\n' "$NETPLAN" >"$T/etc/netplan/01-scrubd.yaml")
-  fi
+  mkdir -p "$T/etc/netplan"
+  (umask 077; printf '# 由安裝光碟產生。\n%s\n' "$NETPLAN" >"$T/etc/netplan/01-scrubd.yaml")
   {
     if [[ -n $ROOT_DEV ]]; then echo "UUID=$(uuid "$ROOT_DEV") / ext4 defaults,errors=remount-ro 0 1"; fi
     echo "UUID=$(uuid "$BOOT_DEV") /boot ext4 defaults,nosuid,nodev 0 2"
@@ -545,7 +583,8 @@ run_install() {
 # finish 顯示動態碼的 QR 圖與連線位址，確認已掃描後重新開機。
 # 系統沒有其他登入方式，遺漏動態碼就只能重新安裝，因此要再確認一次。
 finish() {
-  local uri ip=${ADDR%%/*} _
+  local uri ip=${LAN:-$ADDR} _
+  ip=${ip%%/*}
   uri=$(</run/scrubd-totp)
   while :; do
     {
@@ -586,7 +625,7 @@ wizard() {
   done
 }
 
-DISKS=() LAYOUT="" NIC="" ADDR="" GATEWAY="" DNS="" ALLOW="" NETPLAN="" HOST=scrubd PASSWORD=""
+DISKS=() LAYOUT="" NIC="" LAN_NIC="" LAN="" ADDR="" GATEWAY="" DNS="" ALLOW="" NETPLAN="" HOST=scrubd PASSWORD=""
 while :; do
   choice=$(ui --title "$(t '安裝 scrubd' 'Install scrubd')" --no-cancel --ok-label "$(t 選擇 Select)" \
     --menu "$(t 'DDoS 清洗、防火牆與堡壘機系統' 'DDoS scrubbing, firewall and bastion host')" 13 60 4 \
