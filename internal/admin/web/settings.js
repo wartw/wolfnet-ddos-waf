@@ -63,7 +63,7 @@ export function settingsPages(ui) {
 
   /** 憑證、金鑰、密碼與動態碼：顯示有沒有設定，並提供更換與移除。 */
   function stored(f, get, set) {
-    const now = get(), was = now && 'set' in now ? now : null; // 有 set 代表是伺服器送來的狀態，否則是尚未套用的內容
+    const now = get(), was = !now || 'set' in now ? now || { set: false } : null; // 有 set 代表是伺服器送來的狀態，否則是尚未套用的內容
     const state = h('span', { class: 'dim' }, was ? (was.set ? '已設定' + (was.info ? '：' + was.info : '') : '沒有設定') : now?.clear ? '套用後移除' : '套用後更換');
     /** 記錄輸入內容並更新說明。 */
     const put = v => { set(v); state.textContent = v.clear ? '套用後移除' : '套用後更換'; };

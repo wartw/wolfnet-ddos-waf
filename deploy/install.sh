@@ -25,6 +25,7 @@ readonly GPU_UNIT=/etc/systemd/system/scrubd-gpu
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ACTION=install
 GATEWAY=0
+HOST_ONLY=0
 START=1
 UPDATE_DEPS=1
 USE_GPU=1
@@ -44,7 +45,8 @@ usage() {
 不加選項時會自動判斷：沒有安裝過就全新安裝，已安裝就升級並保留設定。
 
   --allow <IP 或網段>  加入允許名單，永遠不會被封鎖；可以重複使用（只在全新安裝時有效）
-  --gateway           當作清洗閘道：開啟封包轉送，並把 scrub.mode 設為 gateway
+  --gateway           當作清洗閘道，取代路由器（全新安裝的預設值）；升級時可用來改成閘道
+  --host              只保護這台主機，不轉送其他裝置的流量（只在全新安裝時有效）
   --no-start          只安裝，不啟動服務
   --no-deps-update    只補裝缺少的套件，不更新已安裝的套件
   --no-gpu            不安裝 GPU 加速服務（預設只在偵測到顯示卡時安裝）
@@ -78,6 +80,7 @@ parse_args() {
         valid_ip "$2" || die "--allow 的內容不是 IP 或網段：$2"
         ALLOW+=("$2"); shift ;;
       --gateway) GATEWAY=1 ;;
+      --host) HOST_ONLY=1 ;;
       --no-start) START=0 ;;
       --no-deps-update) UPDATE_DEPS=0 ;;
       --no-gpu) USE_GPU=0 ;;
@@ -89,6 +92,7 @@ parse_args() {
     esac
     shift
   done
+  ((!GATEWAY || !HOST_ONLY)) || die "--gateway 與 --host 只能選一個"
 }
 
 # detect_system 確認作業系統可用，並找出套件管理程式。
@@ -537,16 +541,25 @@ ssh_client() {
   done
 }
 
-# ask_allow 沒有指定允許名單時，詢問是否加入目前連線的 IP，避免管理者把自己擋在外面。
+# ask_allow 沒有指定允許名單時，加入目前連線的 IP。
+# 閘道會拒絕外部主動連入，沒有加入時，管理者可能再也無法從外部登入；因此無法詢問時也會自動加入。
 ask_allow() {
   ((${#ALLOW[@]} == 0)) || return 0
-  local ip answer
+  local ip answer=""
   ip=$(ssh_client)
-  if [[ -n $ip ]] && valid_ip "$ip" && [[ -t 0 ]]; then
-    read -r -p "把你目前的連線來源 $ip 加入允許名單？[Y/n] " answer
-    if [[ ! $answer =~ ^[Nn] ]]; then ALLOW+=("$ip"); return 0; fi
+  if [[ -n $ip ]] && valid_ip "$ip"; then
+    if [[ -t 0 ]]; then read -r -p "把你目前的連線來源 $ip 加入允許名單？[Y/n] " answer; fi
+    if [[ ! $answer =~ ^[Nn] ]]; then
+      ALLOW+=("$ip")
+      info "已把目前的連線來源 $ip 加入允許名單，可以在管理介面的「系統設定」修改"
+      return 0
+    fi
   fi
-  warn "允許名單是空的。啟用阻擋前，請先在 $CONF 的 scrub.allowlist 填入管理用 IP"
+  if ((HOST_ONLY)); then
+    warn "允許名單是空的。關閉觀察模式前，請先在管理介面的「系統設定」加入管理用 IP"
+  else
+    warn "允許名單是空的。閘道會拒絕外部主動連入，之後只能從內部網路或主機的螢幕登入；要從外部管理請加上 --allow <你的 IP>"
+  fi
 }
 
 # create_config 建立設定檔，並填入允許名單與執行模式。
@@ -561,6 +574,10 @@ create_config() {
     done)
     sed -i "s|^  allowlist: \[\]|  allowlist: [${list%, }]|" "$CONF"
     grep -qF "allowlist: [${list%, }]" "$CONF" || die "無法寫入允許名單，請手動編輯 $CONF"
+  fi
+  if ((HOST_ONLY)); then
+    sed -i 's/^  mode: gateway\b/  mode: host/' "$CONF"
+    grep -q '^  mode: host' "$CONF" || die "無法改為只保護本機，請手動把 $CONF 的 scrub.mode 改為 host"
   fi
 }
 
@@ -695,7 +712,12 @@ do_install() {
   mv -f "$NEWBIN" "$BIN"
   install_agents
   local fresh=0
-  if [[ ! -f $CONF ]]; then create_config; fresh=1; fi
+  if [[ ! -f $CONF ]]; then
+    create_config
+    fresh=1
+    # 全新安裝預設取代路由器；升級時維持原本的模式。
+    if ((!HOST_ONLY)); then GATEWAY=1; fi
+  fi
   if ((GATEWAY)); then enable_gateway; fi
   link_command
   "$BIN" check >/dev/null
