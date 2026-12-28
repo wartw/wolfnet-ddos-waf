@@ -15,6 +15,8 @@ readonly UNIT=/etc/systemd/system/scrubd.service
 readonly WAN_UNIT=/etc/systemd/system/scrubd-wan.service   # 對外線路：固定 IP、DHCP 與 PPPoE
 readonly DNS_UNIT=/etc/systemd/system/scrubd-dns.service   # DNS 過濾：執行並更新 AdGuard Home
 readonly WAN_SYSCTL=/etc/sysctl.d/98-scrubd-wan.conf
+readonly HOST_UNIT=/etc/systemd/system/scrubd-host.service   # 主機維護：更新、重新開機與登入管制
+readonly HOST_LOCK=/etc/scrubd-host/lock.json                # 存在時代表主機已關閉登入
 readonly GUARD_SYSCTL=/etc/sysctl.d/97-scrubd-guard.conf
 readonly SYSCTL=/etc/sysctl.d/99-scrubd.conf
 readonly MODULES=/etc/modules-load.d/scrubd.conf
@@ -436,6 +438,15 @@ start_wan() {
   systemctl restart scrubd-wan || warn "線路服務沒有正常啟動，請執行 journalctl -u scrubd-wan 檢查"
 }
 
+# start_host 啟動主機維護服務，升級時換成新版。失敗不影響防護，因此只提醒。
+start_host() {
+  [[ -f $HOST_UNIT ]] || return 0
+  systemctl daemon-reload
+  systemctl restart scrubd-host || { warn "主機維護服務沒有正常啟動，請執行 journalctl -u scrubd-host 檢查"; return 0; }
+  # 已關閉登入的主機，操作畫面也要換成新版；沒有關閉登入時不會有執行中的畫面。
+  systemctl try-restart 'scrubd-console@*.service' || true
+}
+
 # start_dns 啟動 DNS 服務，或在換版後重新啟動；AdGuard Home 會一起重新啟動，DNS 中斷約一兩秒。
 start_dns() {
   systemctl restart scrubd-dns || warn "DNS 服務沒有正常啟動，請執行 journalctl -u scrubd-dns 檢查"
@@ -474,6 +485,7 @@ backup_current() {
   if [[ -d /etc/scrubd ]]; then cp -a /etc/scrubd "$BACKUP/etc"; fi
   if [[ -f $UNIT ]]; then cp -a "$UNIT" "$BACKUP/scrubd.service"; fi
   if [[ -f $WAN_UNIT ]]; then cp -a "$WAN_UNIT" "$BACKUP/scrubd-wan.service"; fi
+  if [[ -f $HOST_UNIT ]]; then cp -a "$HOST_UNIT" "$BACKUP/scrubd-host.service"; fi
   if [[ -f $DNS_UNIT ]]; then cp -a "$DNS_UNIT" "$BACKUP/scrubd-dns.service"; fi
   local f
   for f in policy.json web.json engine.json sdwan.json qos.json netguard.json; do
@@ -495,6 +507,10 @@ rollback() {
   systemctl stop scrubd || true
   cp -a "$BACKUP/scrubd" "$BIN.old" && mv -f "$BIN.old" "$BIN"
   if [[ -f $BACKUP/scrubd.service ]]; then cp -a "$BACKUP/scrubd.service" "$UNIT"; fi
+  if [[ -f $HOST_UNIT && ! -f $BACKUP/scrubd-host.service ]]; then # 原本的版本沒有主機維護服務
+    systemctl disable --now scrubd-host 2>/dev/null || true
+    rm -f -- "$HOST_UNIT" /etc/systemd/system/scrubd-update@.service /etc/systemd/system/scrubd-console@.service
+  fi
   if [[ -f $BACKUP/scrubd-wan.service ]]; then
     cp -a "$BACKUP/scrubd-wan.service" "$WAN_UNIT"
   elif [[ -f $WAN_UNIT ]]; then # 原本的版本沒有線路服務
@@ -513,6 +529,7 @@ rollback() {
   done
   systemctl daemon-reload
   if ((WAS_ACTIVE)); then
+    start_host
     if [[ -f $WAN_UNIT ]]; then start_wan; fi
     if [[ -f $DNS_UNIT ]]; then start_dns; fi
     systemctl restart scrubd || true
@@ -682,6 +699,8 @@ do_check() {
 
 # do_uninstall 移除程式與服務，保留設定與記錄。
 do_uninstall() {
+  [[ ! -f $HOST_LOCK ]] || die "主機已關閉登入。請先在主機螢幕的操作畫面選擇「恢復主機登入」，再移除本系統，否則將無法管理這台主機"
+  if [[ -f $HOST_UNIT && -x $BIN ]]; then "$BIN" host remove; fi
   systemctl stop scrubd scrubd-wan scrubd-dns 2>/dev/null || true
   # 服務正常停止時已經收回放行；這裡處理異常結束的殘留。舊版沒有這個指令，失敗可以忽略。
   if [[ -x $BIN ]]; then "$BIN" ports-clear 2>/dev/null || true; fi
@@ -704,7 +723,7 @@ do_uninstall() {
 
 # up_to_date 判斷程式、服務與設定是否都已是這份版本，不需要再換。
 up_to_date() {
-  [[ -f $BIN && -f $UNIT && -f $WAN_UNIT && -f $DNS_UNIT && -f $CONF ]] || return 1
+  [[ -f $BIN && -f $UNIT && -f $WAN_UNIT && -f $DNS_UNIT && -f $HOST_UNIT && -f $CONF ]] || return 1
   [[ $(sha256sum "$BIN" | cut -d' ' -f1) == "$PAYLOAD_SUM" ]] || return 1
   if ((GATEWAY)); then [[ -f $SYSCTL ]] && grep -q '^  mode: gateway' "$CONF"; fi
 }
@@ -778,12 +797,17 @@ do_install() {
       die "服務沒有正常啟動，請看上方的記錄"
     fi
     info "scrubd $NEW_VER 已正常執行"
+    start_host
   else
     info "已安裝 scrubd $NEW_VER，服務尚未啟動。啟動請執行：sudo systemctl start scrubd"
   fi
   SWAPPED=0
   install_gpu
   notes
+  if [[ ! -f $HOST_LOCK ]]; then
+    info "系統會在每天 03:30 自動更新套件與核心；換用新核心前會先請你確認。時間與開關在「系統 → 主機維護」"
+    info "root 與其他帳號目前仍可登入。確認能直接開啟管理介面後，請到「系統 → 主機維護」關閉主機登入"
+  fi
   if ((fresh)); then
     echo
     echo "接下來在自己的電腦執行下列指令，再用瀏覽器開啟 https://127.0.0.1:9443 ："

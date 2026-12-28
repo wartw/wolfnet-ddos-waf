@@ -1,0 +1,16 @@
+[Unit]
+Description=scrubd 更新（%i）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=@BIN@ host update %i
+TimeoutStartSec=3h
+# 逾時的時候給套件管理程式時間收尾，避免資料庫停在一半
+TimeoutStopSec=5min
+KillMode=mixed
+# 讓清洗與轉送優先使用處理器與磁碟
+Nice=10
+CPUWeight=20
+IOSchedulingClass=idle

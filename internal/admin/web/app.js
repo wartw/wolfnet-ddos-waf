@@ -4,6 +4,7 @@
 import { $, h, client, loginForm } from '/shared/ui.js';
 import { accessPage } from './access.js';
 import { dhcpPages } from './dhcp.js';
+import { hostPage } from './host.js';
 import { dnsActions, dnsPages } from './dns.js';
 import { logPages } from './logs.js';
 import { netguardPage } from './netguard.js';
@@ -1013,6 +1014,10 @@ Object.assign(actions, { 'settings.apply': '修改系統設定', 'settings.confi
 mods.settings = '系統設定'; mods.accel = 'GPU 加速';
 mods.netguard = '網路防護';
 actions['netguard.set'] = '修改網路防護設定';
+mods.host = '主機維護';
+Object.assign(actions, { 'host.schedule': '修改更新與重啟排程', 'host.update.start': '要求更新', 'host.update': '更新完成', 'host.update.failed': '更新失敗', 'host.kernel': '新核心等待確認', 'host.reboot.approve': '確認重新開機', 'host.reboot.cancel': '取消重新開機', 'host.reboot': '主機重新開機', 'host.reboot.held': '暫停重新開機', 'host.reboot.failed': '重新開機失敗', 'host.booted': '主機開機完成',
+  'host.lock.request': '要求關閉主機登入', 'host.lock': '關閉主機登入', 'host.lock.boot': '開機選單沒有鎖定', 'host.lock.repaired': '再次關閉主機登入', 'host.lock.failed': '關閉主機登入失敗', 'host.unlock': '恢復主機登入', 'host.code': '更換救援碼', 'host.console': '登入主機操作畫面', 'host.console.denied': '主機操作畫面登入失敗', 'host.protect': '補回防護規則', 'host.state': '主機維護設定異常',
+  'host.network': '修改主機網路', 'host.listen': '修改管理介面位址', 'host.reset': '重設管理員密碼', 'host.access': '解除登入限制', 'host.policy': '清除防火牆規則', 'host.restart': '重新啟動防護服務', 'host.restore': '換回先前版本', 'host.poweroff': '主機關機' });
 /** 把動作代碼轉成中文。 */
 const actionText = a => a.endsWith('.failed') ? (actions[a.slice(0, -7)] || a) + '（失敗）' : actions[a] || a;
 /** 稽核頁。 */
@@ -1042,7 +1047,8 @@ const groups = [['監控', [['overview', '流量總覽', overview], ['analysis',
   ['內部網路', [['dhcp', 'DHCP', dhcpPage, 'dhcp'], ['dns', 'DNS 過濾', dns, 'dns'], ['dns-queries', 'DNS 查詢紀錄', dnsQueries, 'dns', true], ['dns-settings', 'DNS 設定', dnsSettingsPage, 'dns', true]]],
   ['堡壘機', [['bastion', '連線與目標', bastion, 'bastion'], ['recordings', '操作記錄', recordings, 'bastion', true]]],
   ['紀錄', [['syslog', 'Syslog', logs.syslogPage, 'syslog'], ['audit', '稽核', auditPage]]],
-  ['系統', [['settings', '系統設定', conf.settingsPage, 'settings', true], ['users', '管理帳號', conf.usersPage, 'settings', true], ['access', '登入限制', accessPage({ api, run, render, table, head, tile, when, originOf, me: () => me }), '', true]]]];
+  ['系統', [['settings', '系統設定', conf.settingsPage, 'settings', true], ['users', '管理帳號', conf.usersPage, 'settings', true], ['access', '登入限制', accessPage({ api, run, render, table, head, tile, when, originOf, me: () => me }), '', true],
+    ['host', '主機維護', hostPage({ api, run, render, table, head, tile, tag, when, ask, edit, viewer, me: () => me }), 'host', true]]]];
 
 /** 列出目前使用者看得到的頁面。 */
 const visible = () => groups.map(([g, ps]) => [g, ps.filter(p => (!p[3] || me.features[p[3]]) && (!p[4] || isAdmin() || (p[4] === 'duty' && me.role === 'analyst')))]).filter(g => g[1].length);
