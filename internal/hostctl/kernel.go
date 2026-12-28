@@ -184,7 +184,10 @@ func staleUnits() []string {
 		}
 		b, _ := os.ReadFile(d + "/cgroup")
 		if m := unitInCgroup.FindStringSubmatch(strings.TrimSpace(string(b))); m != nil {
-			seen[m[1]] = true
+			// 執行升級的程序本身會用到被換掉的舊版，結束後就不存在。
+			if !strings.HasPrefix(m[1], "scrubd-update@") {
+				seen[m[1]] = true
+			}
 		} else if d == "/proc/1" {
 			seen["systemd"] = true
 		}

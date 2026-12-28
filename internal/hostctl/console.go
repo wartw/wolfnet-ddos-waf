@@ -80,6 +80,7 @@ func Console(version string, rescue bool) error {
 		}
 	}
 	for {
+		lineMode()
 		c.home()
 		s, err := c.read(0)
 		if err != nil {
@@ -189,6 +190,19 @@ func (c *console) read(limit time.Duration) (string, error) {
 func (c *console) ask(zh, en string) (string, error) {
 	fmt.Print(c.t(zh, en))
 	return c.read(idleLimit)
+}
+
+// lineMode 讓終端機以「整行」方式輸入並顯示輸入的字。
+// 序列埠原本的登入程式會關閉這些設定，而且停止後不會還原，按 Enter 就沒有作用。
+func lineMode() {
+	t, err := unix.IoctlGetTermios(0, unix.TCGETS)
+	if err != nil {
+		return
+	}
+	t.Iflag = t.Iflag&^(unix.IGNCR|unix.INLCR) | unix.ICRNL
+	t.Oflag |= unix.OPOST | unix.ONLCR
+	t.Lflag |= unix.ICANON | unix.ECHO | unix.ECHOE | unix.ECHOK | unix.ISIG | unix.IEXTEN
+	unix.IoctlSetTermios(0, unix.TCSETS, t)
 }
 
 // secret 詢問不顯示在畫面上的內容。

@@ -320,7 +320,10 @@ func lockBoot(log io.Writer) error {
 		// 指定沒有密碼的管理者，因此沒有人能通過編輯選單的驗證；選單項目本身則不設限。
 		script := "#!/bin/sh\n# " + ownerMark + "\ncat <<'END'\nset superusers=\"scrubd\"\nexport superusers\nset menuentry_id_option=\"--unrestricted --id\"\nexport menuentry_id_option\nEND\n"
 		// panic=30：開機早期失敗時重新開機，不提供指令列。
-		conf := "# " + ownerMark + "\nGRUB_CMDLINE_LINUX=\"$GRUB_CMDLINE_LINUX panic=30\"\nGRUB_TIMEOUT_STYLE=menu\nGRUB_TIMEOUT=5\nGRUB_RECORDFAIL_TIMEOUT=10\n"
+		// 選單改用文字輸出：圖形選單會切換解析度，在 UEFI 主機上會讓不載入顯示驅動的救援模式變成黑畫面。
+		// 管理者已指定文字或序列埠輸出時不更動。
+		conf := "# " + ownerMark + "\nGRUB_CMDLINE_LINUX=\"$GRUB_CMDLINE_LINUX panic=30\"\nGRUB_TIMEOUT_STYLE=menu\nGRUB_TIMEOUT=5\nGRUB_RECORDFAIL_TIMEOUT=10\n" +
+			"case \"$GRUB_TERMINAL$GRUB_TERMINAL_OUTPUT\" in ''|*gfxterm*) GRUB_TERMINAL=console ;; esac\n"
 		a, _ := os.ReadFile(grubScript)
 		b, _ := os.ReadFile(grubDefaults)
 		if string(a) == script && string(b) == conf {
@@ -520,9 +523,17 @@ func startConsoles() {
 
 // startLogins 把主機螢幕換回原本的登入畫面。呼叫端可能就在這些畫面中執行，因此不等待完成。
 func startLogins() {
-	// 先排定登入畫面再停止操作畫面；順序相反時，自己會先被停止，登入畫面就不會出現。
+	// 啟動登入畫面時，systemd 會先停止同一個螢幕的操作畫面（見 scrubd-console@.service 的 Conflicts）。
+	// 自己所在的螢幕排在最後，否則自己先被停止，其他螢幕就不會處理。
+	ttys, own := consoleTTYs(), ""
+	if p, err := os.Readlink("/proc/self/fd/0"); err == nil {
+		own = filepath.Base(p)
+	}
+	if i := slices.Index(ttys, own); i >= 0 {
+		ttys = append(slices.Delete(ttys, i, i+1), own)
+	}
 	args := []string{"--no-block", "start"}
-	for _, t := range consoleTTYs() {
+	for _, t := range ttys {
 		if t == "tty1" {
 			args = append(args, "getty@tty1.service")
 		} else {
@@ -530,5 +541,4 @@ func startLogins() {
 		}
 	}
 	exec.Command("systemctl", args...).Run()
-	exec.Command("systemctl", "--no-block", "stop", "scrubd-console@*.service").Run()
 }
