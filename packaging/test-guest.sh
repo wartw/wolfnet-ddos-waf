@@ -27,9 +27,10 @@ echo "== Suricata 規則與告警"
 for _ in $(seq 120); do systemctl is-active --quiet scrubd-suricata && break; sleep 3; done
 ok "Suricata 執行中" systemctl is-active --quiet scrubd-suricata
 ok "不是以 root 執行" test "$(ps -o user= -p "$(systemctl show -p MainPID --value scrubd-suricata)")" != root
-# 這個網站專門用來測試入侵偵測：回應內容會觸發公開規則 2100498。載入規則約需一分鐘，因此重試。
+# 對外送出含有 root 身分字串的封包，會觸發公開規則 2100498；送到預設閘道，不影響外部網站。載入規則約需一分鐘，因此重試。
+gw=$(ip -4 route show default | awk '{ print $3; exit }')
 for _ in $(seq 60); do
-  curl -sS -m 10 -o /dev/null http://testmynids.org/uid/index.html || true
+  echo 'uid=0(root) gid=0(root) groups=0(root)' >"/dev/udp/$gw/9" || true
   sleep 3
   grep -qs '"signature_id":2100498' /var/log/scrubd-suricata/eve.json && break
 done

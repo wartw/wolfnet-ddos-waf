@@ -143,12 +143,14 @@ update_rules() {
   local host version n
   # suricata-update 會停用變數未定義的規則，因此給它同一組變數。
   { printf '%%YAML 1.1\n---\n'; write_vars; } >"$STATE/vars.yaml"
+  # 工控協定的解析預設關閉，這些規則只會在啟動時產生錯誤訊息。
+  echo 're:^alert (dnp3|modbus|enip) ' >"$STATE/disable.conf"
   version=$(suricata -V | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
   for host in rules.emergingthreats.net rules.emergingthreatspro.com; do
     rm -rf -- "$STATE/new"
     # suricata-update 下載失敗時仍可能回報成功，因此一律以規則數量判斷。
     suricata-update update --quiet --no-test --no-reload --data-dir "$STATE" --output "$STATE/new" --suricata-conf "$STATE/vars.yaml" \
-      --disable-conf /dev/null --enable-conf /dev/null --modify-conf /dev/null --drop-conf /dev/null \
+      --disable-conf "$STATE/disable.conf" --enable-conf /dev/null --modify-conf /dev/null --drop-conf /dev/null \
       --url "https://$host/open/suricata-$version/emerging.rules.tar.gz" || true
     n=$(grep -cs '^alert ' "$STATE/new/suricata.rules" || true)
     if ((n >= 10000)); then
