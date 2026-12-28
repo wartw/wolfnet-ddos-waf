@@ -471,7 +471,7 @@ func kindName(k string) string { return cmp.Or(kindNames[k], k) }
 
 // kindNames 是各種類的中文名稱。
 var kindNames = map[string]string{
-	core.KindWAF: "網站攻擊", core.KindHTTPRate: "請求過快", core.KindAccess: "存取受限路徑", core.KindSSHLogin: "堡壘機登入失敗",
+	core.KindWAF: "網站攻擊", core.KindHTTPRate: "請求過快", core.KindAccess: "存取受限路徑", core.KindBot: "機器人", core.KindSSHLogin: "堡壘機登入失敗",
 	core.KindAdminLogin: "管理介面登入失敗", core.KindIDS: "封包規則告警", core.KindHostLogin: "主機登入失敗",
 	core.KindADLogin: "Windows 與 AD 登入失敗", core.KindADAlert: "AD 高風險事件", core.KindADLockout: "AD 帳號鎖定", core.KindADChange: "AD 帳號與群組變更",
 	core.KindDeviceIDS: "設備入侵告警", core.KindDeviceDeny: "設備拒絕連線", core.KindLoginOK: "登入成功", core.KindBlock: "封鎖", core.KindVuln: "新的弱點",

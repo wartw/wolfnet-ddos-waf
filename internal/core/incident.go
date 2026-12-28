@@ -10,6 +10,7 @@ const (
 	KindWAF        = "waf"         // 網站攻擊
 	KindHTTPRate   = "http_rate"   // 請求過於頻繁
 	KindAccess     = "access"      // 存取受限制的路徑
+	KindBot        = "bot"         // 自動化程式存取網站
 	KindSSHLogin   = "ssh_login"   // 堡壘機登入失敗（SSH 與 RDP 入口）
 	KindAdminLogin = "admin_login" // 管理介面登入失敗
 	KindIDS        = "ids"         // Suricata 告警

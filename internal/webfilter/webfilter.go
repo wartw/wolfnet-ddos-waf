@@ -41,10 +41,11 @@ import (
 
 // Stats 是網站過濾的累計數字。
 type Stats struct {
-	Requests uint64 `json:"requests"`
-	Denied   uint64 `json:"denied"`  // 來源已被封鎖，或不在允許的來源內
-	Limited  uint64 `json:"limited"` // 超過請求速率
-	Matched  uint64 `json:"matched"` // 被 WAF 判定為攻擊
+	Requests uint64   `json:"requests"`
+	Denied   uint64   `json:"denied"`  // 來源已被封鎖，或不在允許的來源內
+	Limited  uint64   `json:"limited"` // 超過請求速率
+	Matched  uint64   `json:"matched"` // 被 WAF 判定為攻擊
+	Bot      BotStats `json:"bot"`
 }
 
 // site 是執行中的網站。
@@ -56,6 +57,8 @@ type site struct {
 	limits  []*limiter   // 與 Limits 對應
 	maxBody int64
 	matched atomic.Uint64
+	bots    botCount
+	surge   surge
 }
 
 // table 是一組可以整批替換的執行狀態，更換時不中斷進行中的請求。
@@ -77,6 +80,7 @@ type Filter struct {
 	secure   atomic.Bool      // 是否使用 HTTPS；開啟後直到重新啟動都不會關閉
 	switched chan struct{}    // 通知服務改用 HTTPS
 	log      *attackLog
+	bots     *botGuard
 	file     string
 
 	table atomic.Pointer[table]
@@ -106,6 +110,9 @@ func New(cfg config.WebFilter, dataDir string, certs Certs, g *scrub.Guard, ev *
 	}
 	f.secure.Store(f.static != nil || certs != nil)
 	if f.log, err = openLog(filepath.Join(dataDir, "web-attacks.jsonl")); err != nil {
+		return nil, err
+	}
+	if f.bots, err = newBotGuard(filepath.Join(dataDir, "bot.key")); err != nil {
 		return nil, err
 	}
 	if f.saved, err = loadSites(f.file, cfg); err != nil {
@@ -385,15 +392,17 @@ func (f *Filter) Sites() (int, []Site) {
 
 // SiteStat 是單一網站的執行資訊。
 type SiteStat struct {
-	Name    string `json:"name"`
-	Matched uint64 `json:"matched"` // 上次修改設定以來判定的攻擊數
+	Name    string   `json:"name"`
+	Matched uint64   `json:"matched"` // 上次修改設定以來判定的攻擊數
+	Bot     BotStats `json:"bot"`
+	Surge   bool     `json:"surge"` // 流量突增，暫時驗證所有訪客
 }
 
 // SiteStats 列出啟用中網站的統計。
 func (f *Filter) SiteStats() []SiteStat {
 	out := []SiteStat{}
 	for _, s := range f.table.Load().sites {
-		out = append(out, SiteStat{s.Name, s.matched.Load()})
+		out = append(out, SiteStat{s.Name, s.matched.Load(), s.bots.stats(), s.surge.active()})
 	}
 	return out
 }
@@ -558,7 +567,7 @@ func (f *Filter) clientAddr(r *http.Request) (netip.Addr, error) {
 	return addr, nil
 }
 
-// ServeHTTP 依成本由低到高檢查：封鎖名單、網域、請求速率，最後才交給 WAF。
+// ServeHTTP 依成本由低到高檢查：封鎖名單、網域、請求速率、機器人驗證，最後才交給 WAF。
 func (f *Filter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.requests.Add(1)
 	src, err := f.clientAddr(r)
@@ -578,7 +587,7 @@ func (f *Filter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info := &reqInfo{id: rand.Text()[:16], site: x, src: src, uri: r.URL.RequestURI()}
-	if !f.admit(w, r, info) {
+	if !f.admit(w, r, info) || !f.screen(w, r, info) {
 		return
 	}
 	r = r.WithContext(context.WithValue(r.Context(), infoKey{}, info))
@@ -626,11 +635,7 @@ func (f *Filter) admit(w http.ResponseWriter, r *http.Request, i *reqInfo) bool 
 
 // site 依 Host 標頭找出對應的網站；找不到時回傳 nil。
 func (f *Filter) site(r *http.Request) *site {
-	host := strings.ToLower(r.Host)
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	return f.table.Load().byHost[strings.TrimSuffix(host, ".")]
+	return f.table.Load().byHost[hostOnly(r.Host)]
 }
 
 // ServePlain 處理由 HTTP 連接埠進來的請求：需要 HTTPS 的網站轉址，其餘照常檢查後轉送。
@@ -691,7 +696,8 @@ func (f *Filter) serve(ctx context.Context) error {
 		WriteTimeout:      5 * time.Minute,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    64 << 10,
-		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: f.certificate, NextProtos: []string{"h2", "http/1.1"}},
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: f.certificate, GetConfigForClient: noteHello, NextProtos: []string{"h2", "http/1.1"}},
+		ConnContext:       withHello,
 		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug),
 	}
 	if f.certs != nil {
@@ -712,7 +718,7 @@ func (f *Filter) serve(ctx context.Context) error {
 		}
 	}()
 	if secure {
-		err = srv.ServeTLS(ln, "", "")
+		err = srv.ServeTLS(helloListener{ln}, "", "")
 	} else {
 		err = srv.Serve(ln)
 	}
@@ -726,7 +732,7 @@ func (f *Filter) serve(ctx context.Context) error {
 
 // Stats 回傳累計數字。
 func (f *Filter) Stats() Stats {
-	return Stats{f.requests.Load(), f.denied.Load(), f.limited.Load(), f.matched.Load()}
+	return Stats{f.requests.Load(), f.denied.Load(), f.limited.Load(), f.matched.Load(), f.bots.stats()}
 }
 
 // CRSCoverage 找出 OWASP CRS 規則中明確提及的 CVE，供 CVE 頁面標示。

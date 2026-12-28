@@ -247,7 +247,7 @@ func (h *Hour) bound(factor int) {
 // category 把種類歸成幾個大類；同一來源橫跨多類代表有計畫的攻擊。
 func category(kind string) string {
 	switch kind {
-	case core.KindWAF, core.KindHTTPRate, core.KindAccess:
+	case core.KindWAF, core.KindHTTPRate, core.KindAccess, core.KindBot:
 		return "web"
 	case core.KindSSHLogin, core.KindAdminLogin, core.KindHostLogin, core.KindADLogin:
 		return "login"

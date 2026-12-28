@@ -3,6 +3,7 @@
 
 import { $, h, client, loginForm } from '/shared/ui.js';
 import { accessPage } from './access.js';
+import { botSection } from './bot.js';
 import { dhcpPages } from './dhcp.js';
 import { hostPage } from './host.js';
 import { networkPages } from './network.js';
@@ -209,7 +210,7 @@ async function enginePage(bg) {
     box, h('button', { class: 'primary', disabled: d.pending }, '切換')));
   return out;
 }
-const kinds = { waf: '網站攻擊', http_rate: '請求過快', ssh_login: '堡壘機登入失敗', admin_login: '管理介面登入失敗', ids: '封包規則告警', access: '存取受限路徑', block: '封鎖', login_ok: '登入成功', host_login: '主機登入失敗', device_ids: '設備入侵告警', device_deny: '設備拒絕連線', host_process: '可疑程序', host_file: '檔案變更', host_persist: '自動執行變更', host_account: '帳號變更', host_network: '可疑連線', host_malware: '惡意程式', host_agent: '代理狀態', edr_enroll: '主機註冊失敗', ad_login: 'Windows 與 AD 登入失敗', ad_alert: 'AD 高風險事件', ad_lockout: 'AD 帳號鎖定', ad_change: 'AD 帳號與群組變更', vuln: '新的弱點' };
+const kinds = { waf: '網站攻擊', http_rate: '請求過快', ssh_login: '堡壘機登入失敗', admin_login: '管理介面登入失敗', ids: '封包規則告警', access: '存取受限路徑', bot: '機器人', block: '封鎖', login_ok: '登入成功', host_login: '主機登入失敗', device_ids: '設備入侵告警', device_deny: '設備拒絕連線', host_process: '可疑程序', host_file: '檔案變更', host_persist: '自動執行變更', host_account: '帳號變更', host_network: '可疑連線', host_malware: '惡意程式', host_agent: '代理狀態', edr_enroll: '主機註冊失敗', ad_login: 'Windows 與 AD 登入失敗', ad_alert: 'AD 高風險事件', ad_lockout: 'AD 帳號鎖定', ad_change: 'AD 帳號與群組變更', vuln: '新的弱點' };
 
 /** 確認草稿是最新的；有未套用的編輯時保留。 */
 async function loadPolicy(bg) {
@@ -742,6 +743,7 @@ async function webPage(bg) {
     table([['名稱', s => s.name, 'name'], ['網址與憑證', s => s.hosts.map(x => h('div', {}, x, ' ', cert(s, x))), 'wide'], ['後端', s => s.upstream], ['防護', s => s.enabled ? tag(wafModes[s.mode]) : tag(['停用', '']), 'nw'], ['攻擊', s => (hits[s.name] || 0).toLocaleString(), 'num'],
       ['', (s, i) => isAdmin() && h('div', { class: 'actions' }, h('button', { class: 'small', onclick: () => open(i) }, '編輯'),
         h('button', { class: 'small danger', onclick: () => ask('刪除網站', `刪除「${s.name}」後，訪客會立即無法連到這個網站。`, '刪除', async () => { await saveSites(d, sites.filter((_, n) => n !== i)); toast('已刪除'); await render(); }) }, '刪除'))]], sites, '尚未建立網站'),
+    ...botSection({ edit, table, tag, isAdmin }, d, next => saveSites(d, next)),
     h('h2', {}, `例外（${ex.length}）`), h('p', { class: 'dim' }, '讓指定路徑略過造成誤判的規則。通常從攻擊紀錄加入。'),
     table([['網站', x => x.s.name], ['路徑', x => x.e.path], ['規則', x => x.e.rules.join('、'), 'wide'], ['欄位', x => x.e.target || '全部'], ['說明', x => x.e.note, 'wide'],
       ['', x => isAdmin() && h('button', { class: 'small danger', onclick: () => run(async () => {
@@ -764,7 +766,7 @@ async function webAttacks(bg) {
   return [head('網站攻擊紀錄', '最近 500 筆，可能是密碼的內容會遮蔽。完整紀錄保存在 web-attacks.jsonl。'),
     d.dropped > 0 && h('div', { class: 'note' }, `攻擊量過大，有 ${d.dropped.toLocaleString()} 筆來不及記錄。`),
     table([['時間', a => when(a.time), 'nw'], ['來源', a => a.source, 'nw'], ['網站', a => a.site], ['請求', a => h('div', {}, h('code', {}, a.method + ' ' + a.uri), h('div', { class: 'dim' }, '編號 ' + a.id)), 'wide'],
-      ['原因', a => a.kind === 'access' ? '不在允許的來源內' : (a.hits || []).slice(0, 3).map(x => h('div', {}, `${x.id} ${x.msg}`, h('div', { class: 'dim' }, x.target + (x.data ? '：' + x.data.slice(0, 80) : '')))), 'wide'],
+      ['原因', a => a.kind === 'access' ? '不在允許的來源內' : a.kind === 'bot' ? '機器人：' + (a.hits?.[0]?.msg || '') : (a.hits || []).slice(0, 3).map(x => h('div', {}, `${x.id} ${x.msg}`, h('div', { class: 'dim' }, x.target + (x.data ? '：' + x.data.slice(0, 80) : '')))), 'wide'],
       ['結果', a => tag(a.action === 'blocked' ? ['已阻擋', 'bad'] : ['僅記錄', '']), 'nw'], ['', a => (a.hits || []).some(x => x.id >= 911000) && h('button', { class: 'small', onclick: () => except(a) }, '加入例外')]], d.attacks, '目前沒有攻擊紀錄')];
 }
 
