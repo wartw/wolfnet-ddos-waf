@@ -43,6 +43,7 @@ type Site struct {
 	Limits     []PathLimit        `json:"limits"`
 	Access     []Access           `json:"access"`
 	Exceptions []Exception        `json:"exceptions"`
+	Bot        Bot                `json:"bot"`
 }
 
 // CertRef 指定一個網址的憑證來源。
@@ -57,7 +58,7 @@ const (
 	SourceFile = "file"
 )
 
-// upgrade 把 0.6.0 的整站自動憑證轉成逐一網址設定。
+// upgrade 把 0.6.0 的整站自動憑證轉成逐一網址設定，並為 0.23.0 以前的網站補上機器人驗證的預設值（關閉）。
 func (s Site) upgrade() Site {
 	if s.ACME && len(s.Certs) == 0 {
 		s.Certs = map[string]CertRef{}
@@ -66,6 +67,9 @@ func (s Site) upgrade() Site {
 		}
 	}
 	s.ACME = false
+	if s.Bot.Mode == "" {
+		s.Bot = botDefaults
+	}
 	return s
 }
 
@@ -174,7 +178,7 @@ func (s Site) validate() error {
 			return err
 		}
 	}
-	return nil
+	return s.Bot.validate()
 }
 
 // validate 檢查例外；內容會寫進 WAF 規則，所以格式必須嚴格限制。
@@ -263,7 +267,7 @@ func writeSites(file string, x saved) error {
 func importSites(cfg config.WebFilter) []Site {
 	out := []Site{}
 	for _, s := range cfg.Sites {
-		out = append(out, Site{Name: s.Hosts[0], Enabled: true, Hosts: s.Hosts, Upstream: s.Upstream, Mode: cfg.Mode, Paranoia: cfg.Paranoia})
+		out = append(out, Site{Name: s.Hosts[0], Enabled: true, Hosts: s.Hosts, Upstream: s.Upstream, Mode: cfg.Mode, Paranoia: cfg.Paranoia, Bot: botDefaults})
 	}
 	return out
 }

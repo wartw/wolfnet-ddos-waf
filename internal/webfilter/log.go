@@ -41,7 +41,7 @@ type Entry struct {
 	URI    string    `json:"uri"`
 	Agent  string    `json:"agent"`
 	Action string    `json:"action"` // blocked、detected
-	Kind   string    `json:"kind"`   // waf、access
+	Kind   string    `json:"kind"`   // waf、access、bot
 	Hits   []Hit     `json:"hits"`
 }
 

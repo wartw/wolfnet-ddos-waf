@@ -276,7 +276,7 @@ func (m *Manager) Run(ctx context.Context) error {
 // layerOf 把事件種類歸到一個層面。封鎖是處置的結果，不算獨立的跡象，因此沒有層面。
 func layerOf(kind string) string {
 	switch {
-	case kind == core.KindWAF || kind == core.KindHTTPRate || kind == core.KindAccess:
+	case kind == core.KindWAF || kind == core.KindHTTPRate || kind == core.KindAccess || kind == core.KindBot:
 		return "web"
 	case kind == core.KindSSHLogin || kind == core.KindAdminLogin || kind == core.KindHostLogin || kind == core.KindADLogin || kind == core.KindADLockout:
 		return "login"

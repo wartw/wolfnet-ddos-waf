@@ -507,3 +507,14 @@ func (g *Guard) Suspects(n int) []Suspect {
 	slices.SortFunc(out, func(a, b Suspect) int { return cmp.Compare(b.Score, a.Score) })
 	return out[:min(n, len(out))]
 }
+
+// Score 回傳某個來源目前的可疑分數，供其他模組決定是否要更嚴格。
+func (g *Guard) Score(a netip.Addr) float64 {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	s, ok := g.scores[platform.SourceOf(a)]
+	if !ok {
+		return 0
+	}
+	return s.value * math.Exp2(-time.Since(s.last).Hours()/scoreHalfLife.Hours())
+}
