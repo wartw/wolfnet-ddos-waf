@@ -5,6 +5,9 @@ ConditionPathExists=/dev/%I
 ConditionPathExists=/etc/scrubd-host/lock.json
 Conflicts=rescue.service
 Before=rescue.service
+# 同一個螢幕只能由操作畫面或原本的登入畫面使用，否則兩者會不斷互相中斷。
+Conflicts=getty@%i.service serial-getty@%i.service
+After=getty@%i.service serial-getty@%i.service
 
 [Service]
 ExecStart=-@BIN@ console
