@@ -917,4 +917,12 @@ go test -c -o /tmp/platform.test ./internal/platform && cd internal/platform
 sudo unshare -n -m sh -c 'mount -t sysfs sysfs /sys; ip link set lo up; SCRUBD_NFT_TEST=1 SCRUBD_BENCH=1 /tmp/platform.test -test.v -test.run Throughput'
 ```
 
+## 授權
+
+Copyright (C) 2026 wartw
+
+scrubd 以 [GNU Affero 通用公共授權條款第 3 版](LICENSE)（AGPL-3.0-only）釋出，全部功能都可以免費使用。修改後散布，或讓他人透過網路使用修改過的版本時，必須提供修改後的完整原始碼。本程式不提供任何擔保。
+
+要整合進不公開原始碼的產品，或不想受 AGPL 條件約束，請看[商業授權](COMMERCIAL.md)。
+
 第三方元件與授權請看 [THIRD_PARTY.md](THIRD_PARTY.md)。
