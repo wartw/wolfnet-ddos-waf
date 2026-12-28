@@ -1,0 +1,7 @@
+#!/bin/sh
+# 清除套件時不刪除設定、稽核日誌與攻擊樣本：這些可能是事件證據，由管理者自行決定。
+set -e
+
+if [ "$1" = purge ] && [ -d /var/lib/scrubd ]; then
+  echo "設定與記錄仍保留。確定不再需要時請自行刪除：/etc/scrubd、/var/lib/scrubd、/var/backups/scrubd"
+fi

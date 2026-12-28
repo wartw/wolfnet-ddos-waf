@@ -1,0 +1,17 @@
+#!/bin/sh
+# 安裝或升級套件後，由 install.sh 建立或更換服務。
+set -e
+
+[ "$1" = configure ] || exit 0
+
+# 在 chroot（製作映像檔）或沒有 systemd 的環境不能操作服務，改在第一次開機設定。
+if systemd-detect-virt --quiet --chroot || [ ! -d /run/systemd/system ]; then
+  systemctl enable scrubd-firstboot.service
+  exit 0
+fi
+
+# 預設為清洗閘道；SCRUBD_MODE=host 代表只保護本機，只在全新安裝時有效。
+if [ "${SCRUBD_MODE:-}" = host ]; then set -- --host; else set --; fi
+
+# 不接鍵盤輸入，避免無人值守的更新停在提問。
+/usr/lib/scrubd/install.sh --packaged --no-deps-update "$@" </dev/null

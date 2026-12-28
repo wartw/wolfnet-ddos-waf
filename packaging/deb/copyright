@@ -1,0 +1,8 @@
+scrubd：DDoS 清洗、防火牆與堡壘機
+原始碼：https://github.com/wartw/wolfnet-ddos-waf （版本標籤與套件版本相同）
+
+scrubd 以 GNU Affero General Public License 第 3 版（AGPL-3.0-only）授權，
+全文在 /usr/share/doc/scrubd/LICENSE；商業授權請看同一目錄的 COMMERCIAL.md。
+
+以下是執行檔內含的第三方元件，授權全文在 /usr/share/doc/scrubd/licenses/。
+

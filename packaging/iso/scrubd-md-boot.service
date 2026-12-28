@@ -1,0 +1,15 @@
+# 少一顆硬碟時，核心不會自動啟動不完整的陣列。根目錄在 ZFS 上時，開機程式也不會代為啟動，
+# /boot 就掛不上來，主機會停在緊急模式。這裡等硬碟都偵測完後，啟動還缺成員的陣列。
+# 只有安裝在多顆硬碟時才由安裝程式啟用。
+[Unit]
+Description=啟動缺少硬碟的 RAID 陣列
+DefaultDependencies=no
+After=systemd-udev-trigger.service
+Before=shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+ExecStart=/usr/local/sbin/scrubd-md-boot
+
+[Install]
+WantedBy=sysinit.target

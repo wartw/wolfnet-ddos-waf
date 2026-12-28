@@ -7,14 +7,58 @@
 
 ## 安裝與升級
 
-完整步驟請看[安裝說明書](https://claude.ai/artifact/SYCxPLd6fwMBQ2kykzZTtr)。在解開的目錄執行安裝腳本，並填入自己的管理 IP：
+完整步驟請看[安裝說明書](https://claude.ai/artifact/SYCxPLd6fwMBQ2kykzZTtr)。安裝方式有三種，安裝光碟與 DEB 在 [Releases](https://github.com/wartw/wolfnet-ddos-waf/releases) 下載：
+
+| 方式 | 適合 |
+| --- | --- |
+| 安裝光碟（ISO） | 整台主機專門執行本系統，支援 x86-64 與 ARM64 |
+| DEB | 既有的 Ubuntu 22.04 以上或 Debian |
+| 安裝腳本 | 其他發行版，例如 Rocky Linux |
+
+### 安裝光碟
+
+寫入隨身碟或掛載到虛擬機後開機，依畫面完成四步：選硬碟、選儲存方式、設定網路、設定管理員密碼。安裝不需要網路。
+
+| 硬碟數量 | 可選的儲存方式 |
+| --- | --- |
+| 1 顆 | ext4、ZFS |
+| 2 顆 | RAID 1、ZFS 鏡像 |
+| 3 顆以上 | RAID 5、ZFS RAIDZ1 |
+| 4 顆以上 | 另有 RAID 6、ZFS RAIDZ2；雙數顆時還有 RAID 10、ZFS 鏡像組 |
+
+- **所選硬碟的資料會全部清除**，在確認頁選「開始清除並安裝」之前不會更動硬碟。
+- 每顆硬碟都裝有開機程式，BIOS 與 UEFI（含安全開機）都能使用；陣列中任何一顆故障仍可開機。
+- 分別選擇外網與內網的網路卡。外網 IP 留空代表自動取得（DHCP），也可以指定 IP、閘道與 DNS；PPPoE 請在安裝後從內網開啟管理介面設定。
+- 管理介面預設只允許內網連入，也可以指定其他管理來源。只有一張網路卡且沒有填管理來源時，只允許同一個私有網段；外網是公開 IP 時必須填寫。
+- 沒有預設密碼。完成時會顯示動態碼的 QR 圖，**請務必用驗證器 App 掃描**，之後不會再顯示。
+- 作業系統沒有可以登入的帳號，也沒有 SSH；請用瀏覽器開啟 `https://主機IP:9443`。
+- 預設為清洗閘道：外網主動連入一律拒絕，內網共用外網位址上網。流量清洗先以觀察模式執行，只記錄不封鎖。
+- RAID 5、RAID 6 裝好後會在背景建立同位資料，完成前還不能承受硬碟故障；大容量硬碟可能要數小時。
+- 螢幕與序列埠（IPMI SOL）都可以操作。
+
+### DEB
+
+```sh
+sudo apt install ./scrubd_<版本>_amd64.deb
+# Debian 12 的 Suricata 在官方 backports，啟用後改用：
+# sudo apt install -t bookworm-backports ./scrubd_<版本>_amd64.deb
+sudo cat /etc/scrubd/initial-login.txt     # 首次登入的密碼與動態碼，保存後請刪除
+```
+
+全新安裝預設為清洗閘道，**外部主動連入會被拒絕**；透過 SSH 安裝時，會自動放行你目前的 IP。只想保護這台主機時，請改用 `sudo SCRUBD_MODE=host apt install ./scrubd_<版本>_amd64.deb`。
+
+安裝新版 DEB 就會升級，流程與安裝腳本相同：先檢查設定、備份、換版，失敗時自動復原。`apt remove scrubd` 移除程式，設定與記錄會保留。
+
+### 安裝腳本
+
+在解開的目錄執行，並填入自己的管理 IP：
 
 ```sh
 ./install.sh --check                      # 只檢查環境，不做變更
 sudo ./install.sh --allow 203.0.113.10    # 全新安裝；畫面上的密碼只會顯示一次
 ```
 
-腳本會依 CPU 選擇執行檔並核對雜湊值、補齊缺少的套件（nftables、根憑證、校時服務），再建立服務。升級時在新版目錄執行 `sudo ./install.sh`：它會先用新版檢查舊設定，備份後才換版，失敗時自動復原。其他選項請看 `./install.sh --help`。
+腳本會依 CPU 選擇執行檔並核對雜湊值、補齊缺少的套件（nftables、根憑證、校時服務、Suricata），再建立服務。升級時在新版目錄執行 `sudo ./install.sh`：它會先用新版檢查舊設定，備份後才換版，失敗時自動復原。其他選項請看 `./install.sh --help`。
 
 腳本原始檔在 `deploy/install.sh`，發行壓縮檔會把它放在最上層。
 
@@ -473,9 +517,13 @@ scrubd rules sign rules.key rules.json     # 產生 rules.json.sig
 
 ### Suricata
 
-安裝 Suricata，用 `suricata-update` 下載 ET Open 免費規則，再到「系統設定」的「封包規則偵測」填入 `/var/log/suricata/eve.json`，立即生效。
+安裝時會自動裝好 Suricata、每天更新 ET Open 免費規則，並接到「系統設定」的「封包規則偵測」，不需要另外設定。它是獨立的服務 `scrubd-suricata`，以低權限帳號執行，只監看對外線路，不經手流量，也不更動發行版的 `/etc/suricata`。
 
-該檔案與上層目錄必須讓 root 以一般檔案權限讀得到，例如由 root 擁有。讀不到時，介面的事件會提出警告。
+- 線路、IP 改變時，五分鐘內會自動跟上。要自行指定，請在 `/etc/default/scrubd-suricata` 填入 `INTERFACES` 或 `HOME_NET`。閘道後方若有不直接相連的公開網段，也要填入 `HOME_NET`。
+- 主機上已有自行設定的 Suricata 時，會保留原本的設定，只接上它的 `eve.json`。
+- 記憶體不到 2 GB 時不會安裝；不需要時可用 `--no-suricata` 略過。
+- Rocky Linux、AlmaLinux 等會啟用 EPEL 套件庫，因為 Suricata 只在那裡提供。Arch 的套件庫沒有 Suricata，需要自行安裝。
+- 查看狀態：`systemctl status scrubd-suricata`；規則更新紀錄：`journalctl -u scrubd-suricata-rules`。
 
 ## 網站過濾（WAF）
 
@@ -616,12 +664,7 @@ ssh -p 2222 alice@堡壘機 web01 uptime  # 執行單一指令
 
 ### RDP
 
-RDP 在瀏覽器裡操作，畫面、滑鼠與鍵盤都會留下記錄。它需要 Apache Guacamole 的 guacd 1.6.0 以上。發行版套件庫的版本通常較舊且有已知漏洞，請使用官方映像檔：
-
-```sh
-sudo docker run -d --name guacd --restart unless-stopped --network host \
-  --entrypoint /opt/guacamole/sbin/guacd guacamole/guacd:1.6.0 -b 127.0.0.1 -l 4822 -f
-```
+RDP 在瀏覽器裡操作，畫面、滑鼠與鍵盤都會留下記錄。它需要的 Apache Guacamole guacd 會自動安裝成 `scrubd-guacd` 服務，內容取自官方 1.6.0 映像檔並隔離執行，不需要 Docker，也不需要另外設定。官方只提供 x86-64 與 ARM64；其他 CPU 請自行安裝 1.6.0 以上版本並聽在 `127.0.0.1:4822`。4822 埠已有 guacd 在執行時會沿用。
 
 guacd 本身沒有登入機制，**絕對不可以對外開放 4822**。這台主機上的任何本機帳號都能連到它，所以不要讓一般使用者登入堡壘機主機。
 
@@ -1063,6 +1106,14 @@ auth,authpriv.* action(type="omfwd" target="清洗主機的 IP" port="514" proto
 線路頻寬被打滿的攻擊，本機無法解決，必須由電信商、機房或雲端清洗服務在上游處理。
 
 ## 編譯與測試
+
+GitHub Actions 會在每次開 PR 與更新 `main` 時自動測試，並製作 DEB 與 ISO（`.github/workflows/build.yml`），成品在該次執行的頁面下載。要發行新版時，同時修改 `VERSION` 與本節指令的版本號；合併到 `main` 且測試全部通過後，會自動建立 Release。自行製作：
+
+```sh
+packaging/build-dist.sh 0.22.0                     # 編譯到 dist/
+packaging/deb/build.sh 0.22.0 amd64                # DEB，輸出到 out/
+sudo packaging/iso/build.sh 0.22.0 out/scrubd_0.22.0_amd64.deb   # ISO
+```
 
 需要 Go 1.27 以上：
 

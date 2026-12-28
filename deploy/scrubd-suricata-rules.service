@@ -1,0 +1,33 @@
+# 下載 ET Open 規則。只有網路與自己的資料目錄，沒有任何特權。
+[Unit]
+Description=更新 scrubd 的封包規則
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/scrubd-suricata rules
+TimeoutStartSec=10min
+Nice=10
+
+DynamicUser=yes
+User=scrubd-ids
+StateDirectory=scrubd-suricata
+Environment=HOME=/var/lib/scrubd-suricata PYTHONDONTWRITEBYTECODE=1
+UMask=0022
+
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+InaccessiblePaths=-/etc/scrubd -/var/lib/scrubd

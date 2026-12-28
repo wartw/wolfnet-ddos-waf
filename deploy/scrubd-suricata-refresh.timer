@@ -1,0 +1,10 @@
+[Unit]
+Description=定期檢查 scrubd 封包規則偵測
+
+[Timer]
+OnActiveSec=5s
+OnBootSec=1min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target

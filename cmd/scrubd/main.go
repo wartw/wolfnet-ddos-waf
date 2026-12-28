@@ -11,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -62,6 +63,12 @@ const usage = `用法：scrubd <指令>
 
 多數指令可用 -config 指定設定檔，預設為 ` + "%s\n"
 
+// initOpts 是 init 指令的選項，供安裝光碟依安裝畫面的內容建立設定檔。
+var initOpts = struct {
+	passwordStdin bool
+	adminListen   string
+}{adminListen: "127.0.0.1:9443"}
+
 // main 解析指令並執行。
 func main() {
 	if len(os.Args) < 2 {
@@ -70,6 +77,8 @@ func main() {
 	}
 	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	path := fs.String("config", config.DefaultPath, "設定檔位置")
+	fs.BoolVar(&initOpts.passwordStdin, "password-stdin", false, "init：從標準輸入讀取管理員密碼，不自動產生")
+	fs.StringVar(&initOpts.adminListen, "admin-listen", initOpts.adminListen, "init：管理介面的監聽位址")
 	opts := os.Args[2:]
 	if os.Args[1] == "kernel-setup" && len(opts) > 0 && opts[0] == "run" {
 		opts = opts[1:] // 服務範本只能整串帶入主程式的參數，略過其中的指令名稱
@@ -164,7 +173,7 @@ func yamlString(s string) string {
 	return string(b)
 }
 
-// initConfig 建立設定檔，並產生隨機的管理員密碼與動態碼密鑰。
+// initConfig 建立設定檔與動態碼密鑰；沒有指定管理員密碼時，自動產生隨機密碼。
 func initConfig(path string) error {
 	if _, err := os.Stat(path); err == nil {
 		return fmt.Errorf("%s 已經存在，為避免覆蓋已停止", path)
@@ -178,6 +187,15 @@ func initConfig(path string) error {
 	raw := make([]byte, 15)
 	rand.Read(raw)
 	password := base64.RawURLEncoding.EncodeToString(raw)
+	shown := password
+	if initOpts.passwordStdin {
+		// 多讀一些才能分辨過長的密碼；長度由 HashPassword 檢查。
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, 1024))
+		if err != nil {
+			return err
+		}
+		password, shown = strings.TrimRight(string(b), "\r\n"), "（使用你輸入的密碼）"
+	}
 	hash, err := authn.HashPassword(password)
 	if err != nil {
 		return err
@@ -187,7 +205,7 @@ func initConfig(path string) error {
 	var b strings.Builder
 	t := template.Must(template.New("config").Parse(configTemplate))
 	if err := t.Execute(&b, map[string]any{"Name": yamlString(host), "DataDir": yamlString(config.DefaultDataDir),
-		"Hash": hash, "TOTP": secret}); err != nil {
+		"Hash": hash, "TOTP": secret, "Listen": yamlString(initOpts.adminListen)}); err != nil {
 		return err
 	}
 	if _, err := config.Parse([]byte(b.String())); err != nil {
@@ -199,7 +217,7 @@ func initConfig(path string) error {
 	fmt.Printf("已建立 %s\n\n以下資料只會顯示這一次，請立即保存：\n  帳號：admin\n  密碼：%s\n  驗證器匯入：%s\n\n"+
 		"流量清洗目前為觀察模式，只記錄不封鎖；登入管理介面後，到「系統設定」關閉。\n"+
 		"閘道模式會拒絕外部主動連入，請先把你的管理 IP 填入 allowlist，否則無法從外部登入這台主機。\n",
-		path, password, authn.TOTPURI("scrubd", "admin", secret))
+		path, shown, authn.TOTPURI("scrubd", "admin", secret))
 	return nil
 }
 

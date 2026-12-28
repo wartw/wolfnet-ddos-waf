@@ -1,0 +1,659 @@
+#!/usr/bin/env bash
+# scrubd 安裝光碟的安裝畫面：選硬碟、磁碟陣列、網路與帳號，確認後寫入硬碟。
+# 在光碟系統的主控台與序列埠上執行；只有在確認頁選「開始清除並安裝」後才會更動硬碟。
+set -uo pipefail
+umask 022
+export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+# kmscon 不會傳遞語言設定，沒有設定時中文會變成亂碼。
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
+
+readonly IMAGE=/cdrom/casper/base.squashfs
+readonly LOG=/run/scrubd-installer.log
+readonly LOCK=/run/scrubd-installer.lock
+readonly T=/target
+readonly POOL=rpool
+readonly DATASET=$POOL/ROOT/os
+readonly MIN_GB=16
+readonly MIB=1048576
+readonly ESP_MIB=512 BOOT_MIB=2048
+TITLE="scrubd $(cat /etc/scrubd-image-version 2>/dev/null)"
+readonly TITLE
+
+# t 依終端機選擇語言：Linux 內建主控台沒有中文字型，只能顯示英文。
+t() { if [[ ${TERM:-linux} == linux ]]; then printf '%b' "$2"; else printf '%b' "$1"; fi; }
+
+# ui 顯示對話框，輸入結果寫到標準輸出。
+ui() { dialog --backtitle "$TITLE" --output-fd 4 "$@" 4>&1 >/dev/tty </dev/tty 2>/dev/null; }
+
+# alert 顯示訊息，按確定後繼續。
+alert() { ui --ok-label "$(t 確定 OK)" --msgbox "$1" 14 70; }
+
+# ── 硬碟 ──────────────────────────────────────────────────
+
+# medium_disks 列出安裝光碟或隨身碟所在的裝置，避免被選為安裝目標。
+medium_disks() { lsblk -nsro NAME "$(findmnt -nro SOURCE /cdrom)" 2>/dev/null; }
+
+# list_disks 列出可以安裝的硬碟，每行一個：名稱與位元組數。
+list_disks() {
+  local d name size skip
+  skip=" $(medium_disks | tr '\n' ' ') "
+  for d in /sys/block/*; do
+    name=${d##*/}
+    case $name in loop* | ram* | zram* | sr* | fd* | md* | dm-* | zd* | nbd* | mmcblk*boot*) continue ;; esac
+    [[ $skip != *" $name "* && $(<"$d/ro") == 0 ]] || continue
+    size=$(($(<"$d/size") * 512))
+    ((size >= MIN_GB * 1000000000)) || continue
+    echo "$name $size"
+  done
+}
+
+# human 把位元組數換成容易閱讀的容量（與硬碟標示相同，以 1000 進位）。
+human() { numfmt --to=si --format=%.1f "$1"; }
+
+# disk_label 顯示硬碟的容量、型號與序號，供使用者辨認。
+disk_label() {
+  local info
+  info=$(lsblk -dnro TRAN,MODEL,SERIAL "/dev/$1" 2>/dev/null | sed 's/\\x20/ /g')
+  printf '%sB  %s' "$(human "$2")" "${info:-$(t 沒有型號資訊 'no model information')}"
+}
+
+# part 顯示第 n 個分割區的裝置名稱：part <硬碟> <n>。
+part() { if [[ $1 =~ [0-9]$ ]]; then echo "/dev/$1p$2"; else echo "/dev/$1$2"; fi; }
+
+# by_id 找出不會隨接線順序改變的裝置路徑；沒有時使用原本的名稱。
+by_id() {
+  local l
+  for l in /dev/disk/by-id/*; do
+    if [[ $(readlink -f "$l") == "$1" ]]; then echo "$l"; return; fi
+  done
+  echo "$1"
+}
+
+# pick_disks 選擇要安裝的硬碟，結果存入 DISKS。
+pick_disks() {
+  local items=() name size out
+  while read -r name size; do
+    items+=("$name" "$(disk_label "$name" "$size")" off)
+  done < <(list_disks)
+  if ((${#items[@]} == 0)); then
+    alert "$(t "找不到可以安裝的硬碟（至少需要 ${MIN_GB}GB）。\n使用硬體磁碟陣列時，請先在陣列卡設定中建立磁碟。" "No usable disk found (at least ${MIN_GB}GB is required).")"
+    return 1
+  fi
+  if ((${#items[@]} == 3)); then items[2]=on; fi
+  while :; do
+    out=$(ui --title "$(t '1/4 選擇硬碟' '1/4 Disks')" --ok-label "$(t 下一步 Next)" --cancel-label "$(t 返回 Back)" --separate-output \
+      --checklist "$(t '按空白鍵勾選。選擇兩顆以上可以組成 RAID 或 ZFS 陣列。\n被選的硬碟稍後會全部清除。' 'Press Space to select. Pick two or more for RAID or ZFS.\nSelected disks will be erased.')" \
+      20 76 10 "${items[@]}") || return 1
+    if [[ -n $out ]]; then mapfile -t DISKS <<<"$out"; return 0; fi
+    alert "$(t '請至少勾選一顆硬碟（按空白鍵勾選）。' 'Select at least one disk with the Space key.')"
+  done
+}
+
+# smallest 顯示所選硬碟中最小的容量；陣列的每顆硬碟都只能用到這個大小。
+smallest() {
+  local d s min=0
+  for d in "${DISKS[@]}"; do
+    s=$(($(<"/sys/block/$d/size") * 512))
+    if ((min == 0 || s < min)); then min=$s; fi
+  done
+  echo "$min"
+}
+
+# pick_layout 依硬碟數量列出可用的儲存方式，結果存入 LAYOUT。
+pick_layout() {
+  local n=${#DISKS[@]} size items=()
+  size=$(smallest)
+  # add 加入一個選項：add <代號> <可用幾顆的容量> <中文說明> <英文說明>。
+  add() { items+=("$1" "$(t "$3" "$4") $(t 可用約 usable) $(human $((size * $2)))B"); }
+  if ((n == 1)); then
+    add ext4 1 '單顆硬碟，一般格式（ext4）。' 'Single disk, ext4.'
+    add zfs 1 '單顆硬碟，ZFS。' 'Single disk, ZFS.'
+  else
+    if ((n == 2)); then
+      add raid1 1 'RAID 1 鏡像，可壞 1 顆。' 'RAID 1 mirror, survives 1 failure.'
+      add zfs-mirror 1 'ZFS 鏡像，可壞 1 顆。' 'ZFS mirror, survives 1 failure.'
+    fi
+    if ((n >= 4)); then
+      add raid6 $((n - 2)) 'RAID 6，可壞 2 顆。' 'RAID 6, survives 2 failures.'
+      add zfs-raidz2 $((n - 2)) 'ZFS RAIDZ2，可壞 2 顆。' 'ZFS RAIDZ2, survives 2 failures.'
+      if ((n % 2 == 0)); then
+        add raid10 $((n / 2)) 'RAID 10，速度較快，每組鏡像可壞 1 顆。' 'RAID 10, faster, 1 failure per mirror.'
+        add zfs-raid10 $((n / 2)) 'ZFS 鏡像組，速度較快，每組可壞 1 顆。' 'ZFS striped mirrors, 1 failure per mirror.'
+      fi
+    fi
+    if ((n >= 3)); then
+      add raid5 $((n - 1)) 'RAID 5，可壞 1 顆。' 'RAID 5, survives 1 failure.'
+      add zfs-raidz1 $((n - 1)) 'ZFS RAIDZ1，可壞 1 顆。' 'ZFS RAIDZ1, survives 1 failure.'
+    fi
+  fi
+  LAYOUT=$(ui --title "$(t '2/4 儲存方式' '2/4 Storage')" --ok-label "$(t 下一步 Next)" --cancel-label "$(t 返回 Back)" \
+    --menu "$(t "已選 $n 顆硬碟：${DISKS[*]}" "$n disk(s) selected: ${DISKS[*]}")" 18 76 8 "${items[@]}")
+}
+
+# ── 網路 ──────────────────────────────────────────────────
+
+# list_nics 列出實體網路卡。
+list_nics() {
+  local d
+  for d in /sys/class/net/*; do [[ -e $d/device ]] && echo "${d##*/}"; done
+}
+
+# nic_label 顯示網路卡的 MAC 與是否接上網路線。
+nic_label() {
+  local link
+  ip link set "$1" up 2>/dev/null
+  if [[ $(cat "/sys/class/net/$1/carrier" 2>/dev/null) == 1 ]]; then link=$(t 已接線 'link up'); else link=$(t 未接線 'no link'); fi
+  printf '%s  %s' "$(<"/sys/class/net/$1/address")" "$link"
+}
+
+# check_net 檢查並整理位址，輸出 netplan 設定；有問題時把原因寫到標準錯誤。
+check_net() {
+  LANG_EN=$([[ ${TERM:-linux} == linux ]] && echo 1) python3 -I - "$@" <<'PY'
+import ipaddress, json, os, re, sys
+
+nic, addr, gateway, dns, allow, lan_nic, lan = (s.strip() for s in sys.argv[1:8])
+
+
+def fail(zh, en):
+    sys.exit(en if os.environ.get("LANG_EN") else zh)
+
+
+def host(text, zh, en):
+    """檢查主機的 IP 與遮罩。"""
+    try:
+        iface = ipaddress.ip_interface(text)
+    except ValueError:
+        fail(f"{zh}格式不正確：{text}\n範例：192.168.1.10/24", f"Invalid {en}: {text}\nExample: 192.168.1.10/24")
+    net = iface.network
+    if "/" not in text:
+        fail(f"{zh}後面要加上遮罩，例如 192.168.1.10/24", f"Add the prefix length to the {en}, for example 192.168.1.10/24")
+    if iface.ip.is_loopback or iface.ip.is_multicast or iface.ip.is_unspecified or (
+            iface.version == 4 and net.prefixlen < 31 and iface.ip in (net.network_address, net.broadcast_address)):
+        fail(f"{iface.ip} 不能當作主機的 IP", f"{iface.ip} cannot be used as a host address")
+    return iface
+
+
+servers = []
+for s in re.split(r"[\s,]+", dns):
+    if s:
+        try:
+            servers.append(str(ipaddress.ip_address(s)))
+        except ValueError:
+            fail(f"DNS 不是正確的 IP：{s}", f"Invalid DNS address: {s}")
+cfg = {}
+if not addr:
+    if gateway:
+        fail("已填閘道但沒有填 IP。自動取得時請把閘道也留空。", "Gateway is set but IP is empty.")
+    cfg["dhcp4"] = True
+    if servers:
+        cfg["dhcp4-overrides"] = {"use-dns": False}
+else:
+    iface = host(addr, "外網 IP ", "WAN IP")
+    net = iface.network
+    cfg["dhcp4"] = False
+    cfg["addresses"] = [str(iface)]
+    if gateway:
+        try:
+            gw = ipaddress.ip_address(gateway)
+        except ValueError:
+            fail(f"閘道不是正確的 IP：{gateway}", f"Invalid gateway: {gateway}")
+        if gw.version != iface.version or gw == iface.ip or not (gw in net or gw.is_link_local):
+            fail(f"閘道 {gw} 不在 {net} 網段內，或與本機 IP 相同", f"Gateway {gw} is not a neighbour in {net}")
+        cfg["routes"] = [{"to": "default", "via": str(gw)}]
+if servers:
+    cfg["nameservers"] = {"addresses": servers}
+sources = []
+for s in re.split(r"[\s,]+", allow):
+    if s:
+        try:
+            n = ipaddress.ip_network(s, strict=False)
+        except ValueError:
+            fail(f"管理來源不是正確的 IP 或網段：{s}", f"Invalid admin source: {s}")
+        if n.prefixlen == 0:
+            fail("管理來源不可填所有網路，請填管理電腦的 IP 或網段", "Enter the addresses of your admin computers, not everything")
+        sources.append({"prefix": str(n), "note": "安裝時設定"})
+# 閘道會拒絕外部主動連入，指定的管理來源要另外放行。
+with open("/run/scrubd-allowlist", "w") as f:
+    f.write(", ".join(f'"{s["prefix"]}"' for s in sources))
+if lan_nic == "-" and addr and not sources and iface.ip.is_global:
+    fail("外網是公開 IP，也沒有設定內網，請填寫管理來源，\n也就是你管理電腦的公開 IP，否則安裝後無法連線。",
+         "Enter the public IP of your admin computer under Admin from;\notherwise you cannot reach this host after installation.")
+cards = {nic: cfg}
+if lan_nic != "-":
+    if not lan:
+        fail("請填寫內網 IP，例如 192.168.1.1/24。\n不使用內網時，請返回並選擇「不設定」。", "Enter the LAN IP, or go back and skip the LAN card.")
+    inside = host(lan, "內網 IP ", "LAN IP")
+    if addr and iface.version == inside.version and net.overlaps(inside.network):
+        fail(f"內網 {inside.network} 與外網 {net} 重疊，請改用不同網段", f"LAN {inside.network} overlaps WAN {net}")
+    cards[lan_nic] = {"dhcp4": False, "optional": True, "addresses": [str(inside)]}
+    # 管理介面不應該預設對外網開放。
+    if not sources:
+        sources.append({"prefix": str(inside.network), "note": "內網（安裝時設定）"})
+# 管理介面的登入限制，格式與 WEB 介面「系統 → 登入限制」相同。
+with open("/run/scrubd-access.json", "w") as f:
+    if sources:
+        json.dump({"settings": {"allow": sources}, "bans": []}, f)
+# JSON 也是合法的 YAML，不需要自行處理跳脫字元。
+print(json.dumps({"network": {"version": 2, "renderer": "networkd", "ethernets": cards}}, indent=2))
+PY
+}
+
+# pick_nic 選擇一張網路卡並輸出名稱：pick_nic <標題> <說明> <目前的選擇> <網路卡...>。
+pick_nic() {
+  local title=$1 text=$2 now=$3 items=() n
+  shift 3
+  for n in "$@"; do
+    if [[ $n == - ]]; then items+=(- "$(t '不設定，安裝後再從管理介面設定' 'Skip, configure later')"); else items+=("$n" "$(nic_label "$n")"); fi
+  done
+  ui --title "$title" --ok-label "$(t 下一步 Next)" --cancel-label "$(t 返回 Back)" --default-item "$now" --menu "$text" 18 76 9 "${items[@]}"
+}
+
+# pick_network 選擇外網與內網的網路卡並填寫位址，
+# 結果存入 NIC、ADDR、GATEWAY、DNS、LAN_NIC、LAN、ALLOW、NETPLAN。
+pick_network() {
+  local nics=() rest=() n out form
+  mapfile -t nics < <(list_nics)
+  if ((${#nics[@]} == 0)); then
+    alert "$(t '找不到網路卡。本系統只能從網路操作，請先安裝網路卡。' 'No network card found. This system is managed over the network.')"
+    return 1
+  fi
+  while :; do
+    NIC=${NIC:-${nics[0]}}
+    if ((${#nics[@]} > 1)); then
+      NIC=$(pick_nic "$(t '3/4 外網網路卡' '3/4 WAN card')" "$(t '選擇接到電信業者或上游路由器的網路卡。\n分不清楚時，可以拔插網路線，再返回重新進入這一頁查看接線狀態。' 'Pick the card connected to your provider or upstream router.')" "$NIC" "${nics[@]}") || return 1
+      rest=()
+      for n in "${nics[@]}"; do if [[ $n != "$NIC" ]]; then rest+=("$n"); fi; done
+      if [[ -z $LAN_NIC || $LAN_NIC == "$NIC" ]]; then LAN_NIC=${rest[0]}; fi
+      LAN_NIC=$(pick_nic "$(t '3/4 內網網路卡' '3/4 LAN card')" "$(t '選擇接到內部網路或受保護主機的網路卡。其他網路卡安裝後再設定。' 'Pick the card connected to your internal network.')" "$LAN_NIC" "${rest[@]}" -) || continue
+    else
+      LAN_NIC=-
+    fi
+    while :; do
+      form=("$(t '外網 IP/遮罩' 'WAN IP/prefix')" 1 2 "$ADDR" 1 18 45 60
+        "$(t 外網閘道 'WAN gateway')" 2 2 "$GATEWAY" 2 18 45 60
+        "DNS" 3 2 "$DNS" 3 18 45 200
+        "$(t 管理來源 'Admin from')" 4 2 "$ALLOW" 4 18 45 400)
+      if [[ $LAN_NIC != - ]]; then form+=("$(t '內網 IP/遮罩' 'LAN IP/prefix')" 5 2 "$LAN" 5 18 45 60); fi
+      out=$(ui --title "$(t '3/4 網路設定' '3/4 Network')" --ok-label "$(t 下一步 Next)" --cancel-label "$(t 返回 Back)" \
+        --form "$(t "外網 $NIC，內網 ${LAN_NIC/#-/未設定}。外網 IP 留空代表自動取得（DHCP）。\nDNS 與管理來源可填多個，以逗號分隔。管理來源是可以開啟管理介面的\nIP 或網段；留空時只允許內網；沒有內網時，只允許同一個私有網段。" \
+          "WAN $NIC, LAN $LAN_NIC. Leave the WAN IP empty for DHCP.\nSeparate multiple entries with commas. Admin from: addresses allowed\nto open the web console; empty = LAN only, or the local private subnet.")" 17 76 5 "${form[@]}") || break
+      { read -r ADDR; read -r GATEWAY; read -r DNS; read -r ALLOW; read -r LAN; } <<<"$out"
+      if NETPLAN=$(check_net "$NIC" "$ADDR" "$GATEWAY" "$DNS" "$ALLOW" "$LAN_NIC" "$LAN" 2>/run/scrubd-net.err); then return 0; fi
+      alert "$(</run/scrubd-net.err)"
+    done
+    # 只有一張網路卡時沒有選擇網路卡的頁面，直接回到前一頁。
+    ((${#nics[@]} > 1)) || return 1
+  done
+}
+
+# ── 管理員 ────────────────────────────────────────────────
+
+# pick_account 設定主機名稱與管理介面的密碼，結果存入 HOST、PASSWORD。沒有任何預設密碼。
+pick_account() {
+  local out again problem
+  while :; do
+    out=$(ui --title "$(t '4/4 主機名稱與管理員密碼' '4/4 Host name and admin password')" --insecure --ok-label "$(t 下一步 Next)" --cancel-label "$(t 返回 Back)" \
+      --mixedform "$(t '這是 WEB 管理介面的密碼，帳號固定為 admin，至少 12 個字元。\n作業系統本身沒有可以登入的帳號。' 'Password for the web console (user name: admin), at least 12 characters.\nThe operating system itself has no login account.')" 15 76 4 \
+      "$(t 主機名稱 'Host name')" 1 2 "$HOST" 1 16 40 63 0 \
+      "$(t 密碼 Password)" 2 2 "" 2 16 40 128 1 \
+      "$(t 再輸入一次 Repeat)" 3 2 "" 3 16 40 128 1) || return 1
+    { IFS= read -r HOST; IFS= read -r PASSWORD; IFS= read -r again; } <<<"$out"
+    problem=""
+    if [[ ! $HOST =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]]; then
+      problem=$(t '主機名稱只能使用英文、數字與中間的減號。' 'Host name may contain letters, digits and inner hyphens only.')
+    elif ((${#PASSWORD} < 12)); then
+      problem=$(t '密碼至少要 12 個字元。' 'The password needs at least 12 characters.')
+    elif [[ $PASSWORD != "$again" ]]; then
+      problem=$(t '兩次輸入的密碼不同。' 'The passwords do not match.')
+    fi
+    [[ -n $problem ]] || return 0
+    alert "$problem"
+  done
+}
+
+# confirm 列出即將進行的變更，預設停在「返回」。
+confirm() {
+  local d list="" net text
+  for d in "${DISKS[@]}"; do list+="  $d  $(disk_label "$d" $(($(<"/sys/block/$d/size") * 512)))\n"; done
+  if [[ -z $ADDR ]]; then net="$NIC  DHCP"; else net="$NIC  $ADDR  $(t 閘道 gateway) ${GATEWAY:--}"; fi
+  text="$(t '\Z1下列硬碟的所有資料會被清除，無法復原：\Zn' '\Z1ALL DATA on these disks will be erased permanently:\Zn')\n$list
+$(t 儲存方式 Storage): $LAYOUT
+$(t 外網 WAN): $net
+$(t 內網 LAN): ${LAN_NIC/#-/$(t 未設定 none)}  $LAN
+DNS: ${DNS:-$(t 自動取得 automatic)}
+$(t 管理來源 'Admin from'): ${ALLOW:-$(if [[ $LAN_NIC == - ]]; then t 只允許同一個私有網段 "local private subnet"; else t 只允許內網 "LAN only"; fi)}
+$(t 主機名稱 'Host name'): $HOST"
+  # dialog 會把一般換行併成同一段，要改成 \n。
+  ui --title "$(t 確認安裝 'Confirm')" --colors --defaultno --yes-label "$(t 開始清除並安裝 'Erase and install')" --no-label "$(t 返回 Back)" \
+    --yesno "${text//$'\n'/\\n}" 22 76
+}
+
+# ── 寫入硬碟 ───────────────────────────────────────────────
+
+# step 更新進度畫面：step <百分比> <中文> <英文>。
+step() { printf 'XXX\n%s\n%s\nXXX\n' "$1" "$(t "$2" "$3")" >&3; echo "== $3"; }
+
+# in_target 在新系統中執行指令。
+in_target() { chroot "$T" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive "$@"; }
+
+# release_disks 停用舊的陣列、LVM 與 ZFS，並清除舊的格式資訊。
+release_disks() {
+  local d name type
+  zpool export -a -f 2>/dev/null || true
+  swapoff -a || true
+  for d in "${DISKS[@]}"; do
+    # lsblk 先列出下層的硬碟，因此反轉，從最上層開始停用。
+    while read -r name type; do
+      case $type in
+        raid*) mdadm --stop "$name" || true ;;
+        lvm | crypt | dm) dmsetup remove -f "$name" || true ;;
+      esac
+    done < <(lsblk -nrpo NAME,TYPE "/dev/$d" | tac)
+    while read -r name type; do
+      if [[ $type == part ]]; then
+        mdadm --zero-superblock --force "$name" 2>/dev/null || true
+        zpool labelclear -f "$name" 2>/dev/null || true
+        wipefs -af "$name"
+      fi
+    done < <(lsblk -nrpo NAME,TYPE "/dev/$d")
+    mdadm --zero-superblock --force "/dev/$d" 2>/dev/null || true
+    wipefs -af "/dev/$d"
+    sgdisk --zap-all "/dev/$d"
+  done
+}
+
+# partition_disks 建立分割區。每顆硬碟的配置都相同，任何一顆都能單獨開機（BIOS 與 UEFI 皆可）。
+partition_disks() {
+  local d root_mib p code=8300 boot_code=8300
+  if ((${#DISKS[@]} > 1)); then boot_code=FD00; fi
+  # 結尾保留 100 MiB，日後更換容量略小的同級硬碟時仍放得下。
+  root_mib=$(($(smallest) / MIB - ESP_MIB - BOOT_MIB - 102))
+  case $LAYOUT in raid*) code=FD00 ;; zfs*) code=BF00 ;; esac
+  for d in "${DISKS[@]}"; do
+    sgdisk -a 2048 \
+      -n 1:1M:+1M -t 1:EF02 \
+      -n "2:0:+${ESP_MIB}M" -t 2:EF00 \
+      -n "3:0:+${BOOT_MIB}M" -t 3:$boot_code \
+      -n "4:0:+${root_mib}M" -t 4:$code "/dev/$d"
+    partprobe "/dev/$d" || true
+  done
+  udevadm settle
+  for d in "${DISKS[@]}"; do
+    for p in 2 3 4; do
+      [[ -b $(part "$d" $p) ]]
+      # 同一位置可能留有上次安裝的陣列資訊。
+      mdadm --zero-superblock --force "$(part "$d" $p)" 2>/dev/null || true
+      wipefs -af "$(part "$d" $p)"
+    done
+    mkfs.vfat -F 32 -n ESP "$(part "$d" 2)"
+  done
+}
+
+# parts 列出每顆硬碟的第 n 個分割區。
+parts() { local d; for d in "${DISKS[@]}"; do part "$d" "$1"; done; }
+
+# make_filesystems 建立陣列與檔案系統並掛載到 /target。
+make_filesystems() {
+  local n=${#DISKS[@]} boot rootdev="" level vdevs=() ids=() p i
+  if ((n > 1)); then
+    boot=/dev/md/boot
+    # shellcheck disable=SC2046
+    mdadm --create "$boot" --run --metadata=1.2 --homehost="$HOST" --name=boot --level=1 --raid-devices="$n" $(parts 3)
+  else
+    boot=$(part "${DISKS[0]}" 3)
+  fi
+  case $LAYOUT in
+    ext4) rootdev=$(part "${DISKS[0]}" 4) ;;
+    raid*)
+      level=${LAYOUT#raid} rootdev=/dev/md/root
+      # shellcheck disable=SC2046
+      mdadm --create "$rootdev" --run --metadata=1.2 --homehost="$HOST" --name=root --level="$level" --raid-devices="$n" --bitmap=internal $(parts 4) ;;
+    zfs*)
+      # 用分割區識別碼建立，硬碟換插槽後仍找得到。
+      for p in $(parts 4); do ids+=("/dev/disk/by-partuuid/$(blkid -s PARTUUID -o value "$p")"); done
+      udevadm settle
+      case $LAYOUT in
+        zfs) vdevs=("${ids[@]}") ;;
+        zfs-mirror) vdevs=(mirror "${ids[@]}") ;;
+        zfs-raidz1) vdevs=(raidz1 "${ids[@]}") ;;
+        zfs-raidz2) vdevs=(raidz2 "${ids[@]}") ;;
+        zfs-raid10) for ((i = 0; i < n; i += 2)); do vdevs+=(mirror "${ids[i]}" "${ids[i + 1]}"); done ;;
+      esac
+      zpool create -f -o ashift=12 -o autotrim=on -O acltype=posixacl -O xattr=sa -O dnodesize=auto -O compression=lz4 \
+        -O relatime=on -O canmount=off -O mountpoint=none -R "$T" "$POOL" "${vdevs[@]}"
+      zfs create -o canmount=off -o mountpoint=none "$POOL/ROOT"
+      zfs create -o canmount=noauto -o mountpoint=/ "$DATASET"
+      zpool set bootfs="$DATASET" "$POOL"
+      zfs mount "$DATASET" ;;
+  esac
+  mkdir -p "$T"
+  if [[ -n $rootdev ]]; then
+    mkfs.ext4 -qF -L root "$rootdev"
+    mount "$rootdev" "$T"
+  fi
+  mkfs.ext4 -qF -L boot "$boot"
+  mkdir -p "$T/boot"
+  mount "$boot" "$T/boot"
+  mkdir -p "$T/boot/efi"
+  mount "$(part "${DISKS[0]}" 2)" "$T/boot/efi"
+  ROOT_DEV=$rootdev BOOT_DEV=$boot
+}
+
+# copy_system 把系統映像解開到硬碟，並回報進度。
+copy_system() {
+  local p last=-1
+  unsquashfs -f -percentage -d "$T" "$IMAGE" | tr '\r' '\n' | while read -r p; do
+    [[ $p =~ ^[0-9]+$ ]] || continue
+    if ((p != last)); then last=$p; step $((15 + p * 55 / 100)) '複製系統檔案' 'Copying system files'; fi
+  done
+}
+
+# uuid 顯示檔案系統的識別碼。
+uuid() { blkid -c /dev/null -s UUID -o value "$1"; }
+
+# configure_target 寫入主機名稱、網路、掛載表與管理介面的帳號。
+configure_target() {
+  echo "$HOST" >"$T/etc/hostname"
+  printf '127.0.0.1 localhost\n127.0.1.1 %s\n\n::1 ip6-localhost ip6-loopback\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\n' "$HOST" >"$T/etc/hosts"
+  mkdir -p "$T/etc/netplan"
+  (umask 077; printf '# 由安裝光碟產生。\n%s\n' "$NETPLAN" >"$T/etc/netplan/01-scrubd.yaml")
+  {
+    if [[ -n $ROOT_DEV ]]; then echo "UUID=$(uuid "$ROOT_DEV") / ext4 defaults,errors=remount-ro 0 1"; fi
+    echo "UUID=$(uuid "$BOOT_DEV") /boot ext4 defaults,nosuid,nodev 0 2"
+    # 這顆硬碟故障時仍要能開機，因此加上 nofail。
+    echo "UUID=$(uuid "$(part "${DISKS[0]}" 2)") /boot/efi vfat umask=0077,nofail,x-systemd.device-timeout=5s 0 1"
+  } >"$T/etc/fstab"
+  if [[ -n $ROOT_DEV ]]; then
+    fallocate -l 2G "$T/swap.img"
+    chmod 600 "$T/swap.img"
+    mkswap "$T/swap.img"
+    echo "/swap.img none swap sw 0 0" >>"$T/etc/fstab"
+  fi
+  if ((${#DISKS[@]} > 1)); then
+    { echo "HOMEHOST <system>"; echo "MAILADDR root"; mdadm --detail --scan; } >"$T/etc/mdadm/mdadm.conf"
+    systemctl --root="$T" enable scrubd-md-boot.service
+  fi
+  # 每台主機各自產生識別碼。
+  systemd-machine-id-setup --root="$T"
+  # 建立管理介面的設定。密碼從標準輸入傳入，不會出現在程序清單；輸出含動態碼密鑰，不寫入記錄。
+  printf '%s\n' "$PASSWORD" | in_target sh -c 'exec /usr/lib/scrubd/dist/scrubd-linux-* init -password-stdin -admin-listen :9443' |
+    (umask 077; grep -o 'otpauth://.*' >/run/scrubd-totp)
+  # 記下外網網路卡與可以從外部連入的管理來源；網路卡名稱與網段都已檢查過，沒有特殊字元。
+  sed -i -e "s|^  wan_ifaces: \[\]|  wan_ifaces: [\"$NIC\"]|" -e "s|^  allowlist: \[\]|  allowlist: [$(</run/scrubd-allowlist)]|" "$T/etc/scrubd/scrubd.yaml"
+  grep -qF "wan_ifaces: [\"$NIC\"]" "$T/etc/scrubd/scrubd.yaml"
+  grep -qF "allowlist: [$(</run/scrubd-allowlist)]" "$T/etc/scrubd/scrubd.yaml"
+  if [[ -s /run/scrubd-access.json ]]; then
+    install -d -m 700 "$T/var/lib/scrubd"
+    install -m 600 /run/scrubd-access.json "$T/var/lib/scrubd/admin-access.json"
+  fi
+}
+
+# install_boot 在每顆硬碟安裝開機程式。
+install_boot() {
+  local d esps="" disks="" efi_target i esp nvram
+  for i in dev proc sys run; do mount --rbind "/$i" "$T/$i"; mount --make-rslave "$T/$i"; done
+  for d in "${DISKS[@]}"; do
+    disks+="${disks:+, }$(by_id "/dev/$d")"
+    esps+="${esps:+, }$(by_id "$(part "$d" 2)")"
+  done
+  # 記下所有硬碟，日後更新開機程式時才會全部更新。
+  in_target debconf-set-selections <<EOF
+grub-pc grub-pc/install_devices multiselect $disks
+grub-pc grub-pc/install_devices_empty boolean false
+grub-efi-amd64 grub-efi/install_devices multiselect $esps
+grub-efi-arm64 grub-efi/install_devices multiselect $esps
+EOF
+  if [[ $LAYOUT == zfs* ]]; then
+    # /boot 不在 ZFS 上，不適用專供 ZFS 的選單產生器；直接指定根檔案系統。
+    in_target dpkg-divert --local --rename --divert /etc/grub.d-10_linux_zfs.disabled --add /etc/grub.d/10_linux_zfs
+    mkdir -p "$T/etc/default/grub.d"
+    echo "GRUB_CMDLINE_LINUX=\"\$GRUB_CMDLINE_LINUX root=ZFS=$DATASET\"" >"$T/etc/default/grub.d/60-scrubd-zfs.cfg"
+  fi
+  # 開機選單用文字輸出：圖形選單會切換解析度，在 UEFI 下讓不載入顯示驅動的救援模式變成黑畫面。
+  mkdir -p "$T/etc/default/grub.d"
+  echo 'GRUB_TERMINAL=console' >"$T/etc/default/grub.d/60-scrubd-terminal.cfg"
+  in_target update-initramfs -c -k all
+  case $(uname -m) in aarch64) efi_target=arm64-efi ;; *) efi_target=x86_64-efi ;; esac
+  # 開機紀錄只會留下最後一筆，因此倒序安裝，讓第一顆硬碟成為預設。
+  for ((i = ${#DISKS[@]} - 1; i >= 0; i--)); do
+    d=${DISKS[i]}
+    if [[ $efi_target == x86_64-efi ]]; then in_target grub-install --target=i386-pc "/dev/$d"; fi
+    esp=/boot/efi
+    if ((i > 0)); then
+      esp=/var/lib/grub/esp
+      mkdir -p "$T$esp"
+      mount "$(part "$d" 2)" "$T$esp"
+    fi
+    nvram=()
+    if [[ ! -d /sys/firmware/efi/efivars ]]; then nvram=(--no-nvram); fi
+    # 有些主機板不允許寫入開機紀錄；下一行的預設開機路徑仍可使用。
+    in_target grub-install --target=$efi_target --efi-directory=$esp --bootloader-id=ubuntu --uefi-secure-boot "${nvram[@]}" ||
+      in_target grub-install --target=$efi_target --efi-directory=$esp --bootloader-id=ubuntu --uefi-secure-boot --no-nvram
+    in_target grub-install --target=$efi_target --efi-directory=$esp --uefi-secure-boot --no-nvram --removable
+    if ((i > 0)); then umount "$T$esp"; fi
+  done
+  # 標記為專用主機並關閉作業系統的登入；標準輸出是只顯示一次的救援碼，在完成畫面顯示，不寫入記錄。
+  : >"$T/etc/scrubd-appliance"
+  : >/run/scrubd-rescue
+  if [[ -x $T/usr/lib/scrubd/deploy/appliance.sh ]]; then
+    # 主機的操作畫面與登入管制由主程式提供，要先放到正式位置；其餘設定在第一次開機完成。
+    in_target sh -c 'install -m 755 /usr/lib/scrubd/dist/scrubd-linux-* /usr/local/bin/scrubd'
+    (umask 077; in_target /usr/lib/scrubd/deploy/appliance.sh >/run/scrubd-rescue)
+  fi
+  in_target update-grub
+  grep -q '^\s*linux' "$T/boot/grub/grub.cfg"
+  grep -q '^terminal_output console' "$T/boot/grub/grub.cfg"
+}
+
+# release_target 卸載新系統，讓陣列與 ZFS 乾淨關閉。
+release_target() {
+  sync
+  if mountpoint -q "$T"; then umount -R "$T" || { sleep 3; umount -R "$T"; }; fi
+  if zpool list "$POOL" >/dev/null 2>&1; then zpool export "$POOL"; fi
+}
+
+# do_install 依序執行安裝；任何一步失敗就中止。
+do_install() {
+  step 1 '檢查安裝光碟' 'Verifying installation media'
+  # 先確認映像完整，才清除硬碟。
+  (cd /cdrom && sha256sum -c casper/base.squashfs.sha256)
+  step 8 '清除舊的分割區' 'Erasing old partitions'
+  release_target
+  release_disks
+  step 10 '建立分割區' 'Creating partitions'
+  partition_disks
+  step 12 '建立檔案系統' 'Creating file systems'
+  make_filesystems
+  step 15 '複製系統檔案' 'Copying system files'
+  copy_system
+  step 72 '寫入設定' 'Writing configuration'
+  configure_target
+  step 76 '安裝開機程式' 'Installing boot loader'
+  install_boot
+  step 97 '完成寫入' 'Finishing'
+  release_target
+  step 100 '完成' 'Done'
+}
+
+# run_install 執行安裝並顯示進度，失敗時顯示記錄。
+run_install() {
+  local rc fifo=/run/scrubd-installer.fifo gauge
+  exec 8>"$LOCK"
+  if ! flock -n 8; then alert "$(t '另一個畫面正在安裝。' 'Another console is already installing.')"; return 1; fi
+  rm -f "$fifo"; mkfifo -m 600 "$fifo"
+  dialog --backtitle "$TITLE" --title "$(t 安裝中 Installing)" --gauge "" 8 70 0 <"$fifo" >/dev/tty 2>/dev/null &
+  gauge=$!
+  exec 3>"$fifo"
+  # 在子程序啟用「出錯即停」；不可放在 if 或 || 中，否則 set -e 不會生效。
+  (set -Eeuo pipefail; do_install) >"$LOG" 2>&1 </dev/null
+  rc=$?
+  exec 3>&-
+  wait "$gauge"
+  exec 8>&-
+  if ((rc)); then
+    (release_target) >>"$LOG" 2>&1
+    ui --title "$(t '安裝失敗，記錄如下' 'Installation failed, log follows')" --exit-label "$(t 返回 Back)" --textbox <(tail -n 40 "$LOG") 22 78
+    return 1
+  fi
+}
+
+# finish 顯示動態碼的 QR 圖與連線位址，確認已掃描後重新開機。
+# 系統沒有其他登入方式，遺漏動態碼就只能重新安裝，因此要再確認一次。
+finish() {
+  local uri ip=${LAN:-$ADDR} _
+  ip=${ip%%/*}
+  uri=$(</run/scrubd-totp)
+  while :; do
+    {
+      clear
+      qrencode -t UTF8 -m 1 -l L "$uri"
+      t '用驗證器 App（例如 Google Authenticator）掃描上圖，或手動輸入密鑰：\n' 'Scan with an authenticator app, or enter this key:\n'
+      printf '  %s\n' "$(sed 's/.*secret=\([^&]*\).*/\1/' <<<"$uri")"
+      t '掃描後按 Enter 繼續。' 'Press Enter when done.'
+    } >/dev/tty
+    read -r _ </dev/tty
+    if [[ -s /run/scrubd-rescue ]]; then
+      ui --title "$(t '救援碼，請抄下並妥善保管' 'Rescue code, write it down')" --ok-label "$(t 已抄下 Done)" --msgbox "$(</run/scrubd-rescue)\n\n$(t '忘記管理員密碼時，只能靠救援碼進入救援模式。這組碼不會再顯示。' 'Without the admin password, this code is the only way into rescue mode. It will not be shown again.')" 14 76
+    fi
+    if ui --title "$(t 安裝完成 Finished)" --defaultno --yes-label "$(t '已掃描，重新開機' 'Scanned, reboot')" --no-label "$(t '再看一次' 'Show again')" \
+      --yesno "$(t "請先移除安裝光碟或隨身碟。\n\n開機後約 2 分鐘，用瀏覽器開啟：\n\n  https://${ip:-主機 IP}:9443\n\n帳號：admin\n密碼：剛才設定的密碼\n動態碼：驗證器 App 顯示的六位數\n\n動態碼的密鑰不會再顯示。確定已經掃描了嗎？" \
+        "Remove the installation media first.\n\nAbout 2 minutes after booting, open:\n\n  https://${ip:-HOST-IP}:9443\n\nUser: admin\nPassword: the one you just set\nCode: 6 digits from the authenticator app\n\nThe key will not be shown again. Did you scan it?")" 20 70; then
+      break
+    fi
+  done
+  rm -f /run/scrubd-totp /run/scrubd-rescue
+  systemctl reboot
+  sleep infinity
+}
+
+# wizard 依序顯示各頁；在任何一頁選「返回」會回到前一頁。
+wizard() {
+  local page=1
+  while :; do
+    case $page in
+      0) return ;;
+      1) pick_disks && page=2 || page=0 ;;
+      2) pick_layout && page=3 || page=1 ;;
+      3) pick_network && page=4 || page=2 ;;
+      4) pick_account && page=5 || page=3 ;;
+      5) confirm && page=6 || page=4 ;;
+      6) if run_install; then finish; fi; page=0 ;;
+    esac
+  done
+}
+
+DISKS=() LAYOUT="" NIC="" LAN_NIC="" LAN="" ADDR="" GATEWAY="" DNS="" ALLOW="" NETPLAN="" HOST=scrubd PASSWORD=""
+while :; do
+  choice=$(ui --title "$(t '安裝 scrubd' 'Install scrubd')" --no-cancel --no-tags --ok-label "$(t 選擇 Select)" \
+    --menu "$(t 'DDoS 清洗、防火牆與堡壘機系統' 'DDoS scrubbing, firewall and bastion host')" 13 60 4 \
+    install "$(t 安裝到這台主機 'Install on this host')" \
+    shell "$(t '開啟命令列（進階）' 'Open a shell (advanced)')" \
+    reboot "$(t 重新開機 Reboot)" \
+    poweroff "$(t 關機 'Power off')")
+  case $choice in
+    install) wizard ;;
+    shell) clear; bash -l ;;
+    reboot) systemctl reboot; sleep infinity ;;
+    poweroff) systemctl poweroff; sleep infinity ;;
+  esac
+done
