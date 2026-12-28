@@ -55,8 +55,16 @@ jobs:
         run: go vet ./... && go test ./...
       - name: 編譯
         run: packaging/build-dist.sh "${{ steps.version.outputs.version }}"
-      - name: 打包 DEB
-        run: packaging/deb/build.sh "${{ steps.version.outputs.version }}" amd64 arm64 armv7 386
+      - name: 打包 DEB 與壓縮檔
+        run: |
+          packaging/deb/build.sh "${{ steps.version.outputs.version }}" amd64 arm64 armv7 386
+          packaging/tarball.sh "${{ steps.version.outputs.version }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tarball
+          path: out/*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: deb
@@ -187,6 +195,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: deb
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tarball
           path: release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

@@ -4,6 +4,8 @@
 set -uo pipefail
 umask 022
 export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+# kmscon 不會傳遞語言設定，沒有設定時中文會變成亂碼。
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
 readonly IMAGE=/cdrom/casper/base.squashfs
 readonly LOG=/run/scrubd-installer.log

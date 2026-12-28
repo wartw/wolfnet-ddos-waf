@@ -134,7 +134,7 @@ def install(vm, args):
             vm.send("\x1b[B")
     vm.send("\r")
     t = vm.wait("2/4 儲存方式")
-    order = re.findall(r"(?m)^\W*((?:ext4|zfs|raid)[a-z0-9-]*)\s", t)
+    order = re.findall(r"(?m)\s((?:ext4|zfs|raid)[a-z0-9-]*)\s.*可用約", t)
     assert args.layout in order, f"選單沒有 {args.layout}：{order}\n{t}"
     for _ in range(order.index(args.layout)):
         vm.send("\x1b[B")

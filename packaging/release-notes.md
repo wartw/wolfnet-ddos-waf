@@ -11,6 +11,12 @@ sudo cat /etc/scrubd/initial-login.txt   # 第一次登入的密碼與動態碼�
 
 升級時安裝新版 DEB 即可，設定會保留。安裝後預設為觀察模式，不會阻擋流量。
 
+### 其他發行版（例如 Rocky Linux）
+
+```sh
+tar xzf scrubd-@VERSION@.tar.gz && cd scrubd && sudo ./install.sh --allow <你的管理 IP>
+```
+
 ### 驗證下載的檔案
 
 ```sh

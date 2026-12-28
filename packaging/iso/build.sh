@@ -12,6 +12,8 @@ HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 OUT=$HERE/../../out
 ARCH=$(dpkg --print-architecture)
 ((EUID == 0)) || { echo "請用 root 執行" >&2; exit 1; }
+# 在獨立的掛載空間執行，任何掛載與卸載都不影響主機。
+if [[ -z ${SCRUBD_ISO_NS:-} ]]; then SCRUBD_ISO_NS=1 exec unshare --mount --propagation private "$0" "$@"; fi
 [[ $(dpkg-deb -f "$DEB" Architecture) == "$ARCH" ]] || { echo "DEB 與這台主機的 CPU 不同" >&2; exit 1; }
 
 case $ARCH in
@@ -57,7 +59,7 @@ mount_api() {
 # unmount_api 卸載上述檔案系統。
 unmount_api() {
   local p
-  for p in run dev sys proc; do if mountpoint -q "$1/$p"; then umount "$1/$p"; fi; done
+  for p in run dev sys proc; do if mountpoint -q "$1/$p"; then umount -R "$1/$p" 2>/dev/null || umount -lR "$1/$p"; fi; done
 }
 # in_root 在指定的根目錄執行指令；保留代理伺服器設定，供下載套件使用。
 in_root() {
@@ -86,6 +88,7 @@ mmdebstrap --mode=root --variant=apt --architectures="$ARCH" --include="$include
   "$SUITE" "$ROOT" "$WORK/sources.list"
 
 echo "==> 安裝 scrubd"
+unmount_api "$ROOT" # mmdebstrap 可能留下沒有卸載的 /sys
 mount_api "$ROOT"
 cp -- "$DEB" "$ROOT/tmp/scrubd.deb"
 in_root "$ROOT" apt-get install -y --no-install-recommends /tmp/scrubd.deb
@@ -176,6 +179,8 @@ shim=$ROOT$(chroot "$ROOT" readlink -f "${shim#"$ROOT"}")
 mcopy -i "$esp" "$shim" "::/EFI/BOOT/$EFI_BOOT"
 mcopy -i "$esp" "$ROOT/usr/lib/grub/$EFI_DIR-signed/gcd$EFI.efi.signed" "::/EFI/BOOT/grub$EFI.efi"
 mcopy -i "$esp" "$ROOT/usr/lib/shim/mm$EFI.efi" "::/EFI/BOOT/mm$EFI.efi"
+# 在 Windows 用工具製作隨身碟時，需要光碟內也有同一份 EFI 目錄。
+mcopy -s -i "$esp" ::/EFI "$ISO/"
 
 iso_name=scrubd-$VERSION-$ARCH.iso
 args=(-as mkisofs -r -J -joliet-long -V "SCRUBD_${ARCH^^}" -o "$OUT/$iso_name" -partition_offset 16
