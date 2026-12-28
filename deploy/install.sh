@@ -469,7 +469,7 @@ backup_current() {
     if [[ -f $DATA/$f ]]; then cp -a "$DATA/$f" "$BACKUP/$f"; fi
   done
   # 代理的根憑證遺失時，所有主機都要重新註冊，因此一併備份。復原舊版時不還原這些資料，避免蓋掉新的案件與註冊。
-  for f in edr cases notify.json; do
+  for f in edr cases notify.json notify-limits.json; do
     if [[ -e $DATA/$f ]]; then cp -a "$DATA/$f" "$BACKUP/$f"; fi
   done
   info "已備份到 $BACKUP"

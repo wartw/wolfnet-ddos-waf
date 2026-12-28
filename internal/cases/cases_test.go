@@ -14,7 +14,13 @@ import (
 )
 
 // outbox 收集送出的告警。
-type outbox struct{ list []notify.Message }
+type outbox struct {
+	list []notify.Message
+	min  int
+}
+
+// MinEvents 回傳測試用的閥值。
+func (o *outbox) MinEvents() int { return max(o.min, 1) }
 
 // Send 收集告警。
 func (o *outbox) Send(m notify.Message) { o.list = append(o.list, m) }
@@ -262,5 +268,28 @@ func TestAD(t *testing.T) {
 	m.handle(x)
 	if m.active[0].Severity != 1 || h.on["dc1"] {
 		t.Fatal("嚴重度不正確，或因外部日誌自動隔離了網域控制站")
+	}
+}
+
+// TestThreshold 確認中、低等級的案件累積到閥值才通知一次，嚴重與高等級立即通知。
+func TestThreshold(t *testing.T) {
+	m, o, _ := setup(t, t.TempDir())
+	o.min = 4
+	web := inc(core.KindWAF, "", attacker, 3)
+	login := inc(core.KindSSHLogin, "", attacker, 3)
+	m.handle(web)
+	m.handle(login)
+	if len(m.active) != 1 || len(o.list) != 0 || !m.active[0].Held {
+		t.Fatal("未達閥值就通知", len(m.active), o.list)
+	}
+	for range 5 {
+		m.handle(web)
+	}
+	if len(o.list) != 1 || m.active[0].Held {
+		t.Fatal("達到閥值後應通知一次", o.list)
+	}
+	m.handle(inc(core.KindHostProcess, "db1", netip.Prefix{}, 2))
+	if len(o.list) != 2 {
+		t.Fatal("高等級沒有立即通知")
 	}
 }
