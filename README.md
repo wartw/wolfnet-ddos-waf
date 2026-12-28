@@ -1,6 +1,6 @@
 # scrubd：DDoS 清洗、防火牆與堡壘機
 
-這份文件說明如何安裝與操作 0.23.0 版。系統只在 Linux 上執行，支援 x86（64 與 32 位元）與 ARM（64 位元與 ARMv7）。
+這份文件說明如何安裝與操作 0.23.1 版。系統只在 Linux 上執行，支援 x86（64 與 32 位元）與 ARM（64 位元與 ARMv7）。
 需求與設計決定請看專案的架構文檔。
 
 這是第一版框架。正式上線前，請先在測試環境以觀察模式執行，並完成文末的「上線前確認」。
@@ -1085,7 +1085,7 @@ sudo packaging/iso/build.sh 0.22.0 out/scrubd_0.22.0_amd64.deb   # ISO
 需要 Go 1.27 以上：
 
 ```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=0.23.0" -o scrubd ./cmd/scrubd
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=0.23.1" -o scrubd ./cmd/scrubd
 go vet ./... && go test ./...
 ```
 
