@@ -53,7 +53,7 @@ export function netguardPage(ui) {
     const hits = d.items.reduce((n, i) => n + i.packets, 0), manuals = s.mss.manual || {};
     const out = [head('DoS 與網路防護', '自動偵測對外線路與內部網段，不必設定就會生效。允許名單內的來源不受流量門檻限制。')];
     if (d.fault) out.push(h('div', { class: 'note' }, '防護規則沒有更新，系統會自動重試：' + d.fault));
-    if (d.dry_run) out.push(h('div', { class: 'note' }, '目前是觀察模式，以下項目只計數、不阻擋。確認無誤後，把設定檔的 scrub.dry_run 改為 false。'));
+    if (d.dry_run) out.push(h('div', { class: 'note' }, '目前是觀察模式，以下項目只計數、不阻擋。確認無誤後，到「系統設定」的「流量清洗」關閉觀察模式。'));
     if (d.no_loop) out.push(h('div', { class: 'note' }, '路由超過 1024 條，暫時不判斷迴圈。'));
     const wans = d.ifaces.filter(i => i.wan);
     if (!wans.length) out.push(h('div', { class: 'note' }, '找不到對外線路（沒有預設路由），只檢查與方向無關的項目。'));

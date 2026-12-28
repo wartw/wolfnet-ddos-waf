@@ -25,12 +25,6 @@ func TestEdgeOf(t *testing.T) {
 
 // TestInsideOf 確認只有內部介面可以對外轉送；共用一張網卡時只限內部網段。
 func TestInsideOf(t *testing.T) {
-	nets := func(s ...string) (out []netip.Prefix) {
-		for _, x := range s {
-			out = append(out, netip.MustParsePrefix(x))
-		}
-		return
-	}
 	wan := iface{"wan0", nets("203.0.113.0/24", "fe80::/64")}
 	lan := iface{"lan0", nets("192.168.1.0/24")}
 	docker := iface{"docker0", nets("172.17.0.0/16")}

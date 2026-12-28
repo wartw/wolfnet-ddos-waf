@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -83,6 +84,7 @@ type Server struct {
 	onLog  func(sender string, severity int) // 可為 nil
 	tls    *tls.Config
 	finger string
+	pem    []byte // 伺服器憑證，不含私鑰
 	store  store
 	ad     *adTracker // 只在 process 中使用
 	queue  chan packet
@@ -112,6 +114,9 @@ func New(cfg config.Syslog, dataDir string, g Reporter, ev *core.Events, onLog f
 		return nil, err
 	}
 	s.finger = finger
+	for _, der := range cert.Certificate {
+		s.pem = append(s.pem, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
+	}
 	s.tls = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
 	if cfg.ClientCA != "" {
 		b, err := os.ReadFile(cfg.ClientCA)
@@ -125,6 +130,9 @@ func New(cfg config.Syslog, dataDir string, g Reporter, ev *core.Events, onLog f
 	}
 	return s, nil
 }
+
+// CertPEM 回傳伺服器憑證，供設備設定信任；不含私鑰。沒有啟用 TLS 時為空。
+func (s *Server) CertPEM() []byte { return s.pem }
 
 // Name 回傳模組名稱。
 func (s *Server) Name() string { return "Syslog 接收" }

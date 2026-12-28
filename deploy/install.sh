@@ -641,10 +641,10 @@ link_command() {
 # notes 依主機環境提醒需要自行確認的事項。
 notes() {
   if systemctl is-active --quiet firewalld 2>/dev/null; then
-    info "firewalld 正在執行。啟用的功能會自動放行所需的連接埠；當閘道時，內部網路上網的轉送流量仍要自行放行，做法見說明書"
+    info "firewalld 正在執行。啟用的功能會自動放行所需的連接埠；當閘道時，內部網路上網的流量也會自動放行"
   fi
   if have ufw && ufw status 2>/dev/null | grep -q '^Status: active'; then
-    info "ufw 正在執行。啟用的功能會自動放行所需的連接埠；當閘道時，內部網路上網的轉送流量仍要自行放行，做法見說明書"
+    info "ufw 正在執行。啟用的功能會自動放行所需的連接埠；當閘道時，內部網路上網的流量也會自動放行"
   fi
   if ! timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -q yes; then
     warn "系統時間尚未完成校時。誤差超過 30 秒時，動態碼會無法登入"

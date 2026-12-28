@@ -208,6 +208,7 @@ func (s *Server) routes() http.Handler {
 	view("GET /api/reports/{id}", s.getReport)
 	view("GET /api/reports/{id}/{format}", s.downloadReport)
 	view("GET /api/syslog", s.getSyslog)
+	view("GET /api/syslog/server.crt", s.downloadSyslogCert)
 	view("GET /api/sdwan", s.getSDWAN)
 	s.netguardRoutes(view, admin)
 
