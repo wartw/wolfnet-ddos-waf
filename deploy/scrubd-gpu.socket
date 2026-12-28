@@ -1,0 +1,12 @@
+# scrubd 需要 GPU 時連到這裡，systemd 才會啟動 scrubd-gpu。
+[Unit]
+Description=scrubd GPU 運算服務的連線入口
+
+[Socket]
+ListenStream=/run/scrubd-gpu.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>{{.R.Node}} {{.R.Title}} {{.Period}}</title>
+<style>
+:root{color-scheme:light;--ink:#191919;--dim:#5f6368;--line:#dfe2e5;--s1:#257de0;--s2:#f47230}
+*{box-sizing:border-box}
+body{margin:0 auto;padding:32px 24px 60px;max-width:900px;color:var(--ink);background:#fff;font:14px/1.6 system-ui,"Noto Sans TC","Noto Sans CJK TC","PingFang TC","Microsoft JhengHei",sans-serif}
+h1{font-size:24px;margin:0}h2{font-size:17px;margin:32px 0 10px;border-bottom:1px solid var(--line);padding-bottom:4px}h3{font-size:15px;margin:0}
+p{margin:4px 0}.dim{color:var(--dim)}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line);border:1px solid var(--line);margin-top:18px}
+.cards div{background:#fff;padding:10px 14px}.cards b{display:block;font-size:22px;line-height:1.3}.cards span{color:var(--dim);font-size:13px}
+.f{border:1px solid var(--line);border-left-width:4px;padding:10px 14px;margin:10px 0;break-inside:avoid}
+.f.critical,.f.high{border-left-color:#b3261e}.f.medium{border-left-color:#b26a00}
+.f ul{margin:6px 0;padding-left:20px;overflow-wrap:anywhere}.lv{font-weight:600;margin-right:8px}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+th{color:var(--dim);white-space:nowrap}.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}tr{break-inside:avoid}thead{display:table-header-group}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:0 28px}.two h2{margin-bottom:6px}
+svg{display:block;width:100%;height:auto}svg text{fill:var(--dim);font-size:11px}.g{stroke:#e7e7e7}.a{stroke:var(--dim)}
+.l1,.l2{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.l1{stroke:var(--s1)}.l2{stroke:var(--s2)}.b{fill:var(--s1)}
+.k i{display:inline-block;width:14px;height:3px;margin:0 6px 0 0;vertical-align:middle}.k span{margin-right:16px}
+figure{margin:0;break-inside:avoid}
+@media(max-width:640px){.cards{grid-template-columns:1fr 1fr}.two{grid-template-columns:1fr}body{padding:20px 14px}}
+@media print{@page{size:A4;margin:14mm}body{padding:0;max-width:none;font-size:12px;print-color-adjust:exact;-webkit-print-color-adjust:exact}h2{break-after:avoid}}
+</style>
+</head>
+<body>
+{{define "axes"}}{{range .Y}}<line class="g" x1="64" x2="712" y1="{{.Pos}}" y2="{{.Pos}}"/><text x="58" y="{{.Pos}}" dy="4" text-anchor="end">{{.Text}}</text>{{end}}
+<line class="a" x1="64" x2="712" y1="166" y2="166"/>{{range .X}}<text x="{{.Pos}}" y="184" text-anchor="middle">{{.Text}}</text>{{end}}{{end}}
+{{with .R}}
+<h1>{{.Node}}：{{.Title}}</h1>
+<p>{{$.Period}}</p>
+<p class="dim">整體風險 {{level .Level}}，{{if .Count}}{{.Count}} 項需要處理{{else}}沒有需要處理的項目{{end}}。產生時間 {{when .Created}}，資料完整度 {{percent .Coverage}}。{{if .DryRun}}系統處於觀察模式，自動封鎖沒有生效。{{end}}</p>
+{{end}}
+<div class="cards">{{range .Cards}}<div><span>{{.Name}}</span><b>{{.Value}}</b><span>{{.Note}}</span></div>{{end}}</div>
+{{with .R}}
+<h2>分析結果與建議</h2>
+{{range .Findings}}<section class="f {{.Level}}"><h3><span class="lv">{{level .Level}}</span>{{.Title}}</h3><p>{{.Detail}}</p>
+{{if .Items}}<ul>{{range .Items}}<li>{{.}}</li>{{end}}</ul>{{end}}<p><b>建議：</b>{{.Advice}}</p></section>
+{{else}}<p>這段期間沒有發現需要處理的狀況。</p>{{end}}
+<h2>流量趨勢</h2>
+<figure><p class="k dim"><span><i style="background:#257de0"></i>入向流量</span><span><i style="background:#f47230"></i>已丟棄</span>{{if eq .Step "day"}}每日平均{{else}}每小時平均{{end}}</p>
+<svg viewBox="0 0 720 190" role="img" aria-label="入向與丟棄流量趨勢">{{template "axes" $.Traffic}}{{range $i, $d := $.Traffic.Lines}}<path class="{{if $i}}l2{{else}}l1{{end}}" d="{{$d}}"/>{{end}}</svg></figure>
+<h2>攻擊事件趨勢</h2>
+<figure><p class="dim">{{if eq .Step "day"}}每日{{else}}每小時{{end}}的攻擊事件數</p>
+<svg viewBox="0 0 720 190" role="img" aria-label="攻擊事件數趨勢">{{template "axes" $.Attacks}}{{range $.Attacks.Bars}}<path class="b" d="{{.D}}"/>{{end}}</svg></figure>
+{{if .Kinds}}<h2>事件類型</h2><p>{{kinds .Kinds}}</p>{{end}}
+{{if .Sources}}<h2>攻擊來源（前 {{len .Sources}} 名）</h2>{{if .Trimmed}}<p class="dim">來源過多，只保留次數最多的部分，個別次數可能偏低。</p>{{end}}
+<table><thead><tr><th>來源</th><th>國家與 ASN</th><th>類型</th><th class="n">事件</th><th class="n">封鎖</th><th>最後出現</th></tr></thead><tbody>
+{{range .Sources}}<tr><td>{{.Prefix}}</td><td>{{if .Country}}{{country .Country}}{{end}}{{if .ASN}} AS{{.ASN}} {{.ASName}}{{end}}</td><td>{{kinds .Kinds}}</td><td class="n">{{comma .Total}}</td><td class="n">{{comma .Bans}}</td><td>{{when .Last}}</td></tr>{{end}}</tbody></table>{{end}}
+{{if .Country}}<div class="two"><section><h2>攻擊來源國家</h2><table><thead><tr><th>國家</th><th class="n">來源</th><th class="n">事件</th></tr></thead><tbody>{{range .Country}}<tr><td>{{country .Name}}</td><td class="n">{{comma .Extra}}</td><td class="n">{{comma .Count}}</td></tr>{{end}}</tbody></table></section>
+<section><h2>攻擊來源 ASN</h2><table><thead><tr><th>業者</th><th class="n">來源</th><th class="n">事件</th></tr></thead><tbody>{{range .ASNs}}<tr><td>{{.Name}}</td><td class="n">{{comma .Extra}}</td><td class="n">{{comma .Count}}</td></tr>{{end}}</tbody></table></section></div>{{end}}
+{{if .Rules}}<h2>觸發的規則</h2><table><thead><tr><th>類型</th><th>規則</th><th class="n">次數</th><th class="n">當下擋下</th></tr></thead><tbody>
+{{range .Rules}}<tr><td>{{kind .Kind}}</td><td>{{.ID}} {{.Name}}</td><td class="n">{{comma .Count}}</td><td class="n">{{comma .Blocked}}</td></tr>{{end}}</tbody></table>{{end}}
+{{if .Targets}}<h2>受攻擊的對象</h2><table><thead><tr><th>對象</th><th class="n">次數</th><th class="n">當下擋下</th></tr></thead><tbody>
+{{range .Targets}}<tr><td>{{.Name}}</td><td class="n">{{comma .Count}}</td><td class="n">{{comma .Blocked}}</td></tr>{{end}}</tbody></table>{{end}}
+{{if .Logins}}<h2>成功登入</h2><table><thead><tr><th>帳號</th><th>位置</th><th>來源</th><th class="n">次數</th><th>最後一次</th></tr></thead><tbody>
+{{range .Logins}}<tr><td>{{.User}}</td><td>{{where .}}</td><td>{{source .}}</td><td class="n">{{comma .Count}}</td><td>{{when .Last}}</td></tr>{{end}}</tbody></table>{{end}}
+{{if .Notes}}<h2>AD 重要事件</h2><table><thead><tr><th>最後一次</th><th>主機</th><th>事件</th><th>內容</th><th class="n">次數</th></tr></thead><tbody>
+{{range .Notes}}<tr><td>{{when .Last}}</td><td>{{.Host}}</td><td>{{.Name}}</td><td>{{.Text}}</td><td class="n">{{comma .Count}}</td></tr>{{end}}</tbody></table>{{end}}
+{{if .Senders}}<h2>送出日誌的設備</h2><table><thead><tr><th>設備</th><th class="n">筆數</th><th class="n">錯誤</th><th>最後一次</th></tr></thead><tbody>
+{{range .Senders}}<tr><td>{{.Name}}</td><td class="n">{{comma .Count}}</td><td class="n">{{comma .Errors}}</td><td>{{when .Last}}</td></tr>{{end}}</tbody></table>{{end}}
+{{if .Modules}}<h2>系統事件</h2><table><thead><tr><th>模組</th><th class="n">注意與警示</th><th class="n">其中警示</th></tr></thead><tbody>
+{{range .Modules}}<tr><td>{{module .Name}}</td><td class="n">{{comma .Count}}</td><td class="n">{{comma .Extra}}</td></tr>{{end}}</tbody></table>{{end}}
+<p class="dim" style="margin-top:32px">由 scrubd {{.Version}} 依固定規則自動分析產生，請搭配原始日誌判讀。</p>
+{{end}}
+</body>
+</html>

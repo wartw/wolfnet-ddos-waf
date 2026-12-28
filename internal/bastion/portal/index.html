@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>遠端桌面入口</title>
+<link rel="stylesheet" href="shared/style.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<noscript>遠端桌面需要啟用 JavaScript。</noscript>
+<main id="login" hidden>
+  <form id="login-form">
+    <h1>登入遠端桌面入口</h1>
+    <label>帳號<input name="user" autocomplete="username" required></label>
+    <label>密碼<input name="password" type="password" autocomplete="current-password" required></label>
+    <label>動態驗證碼<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+    <p class="error" role="alert" id="login-error"></p>
+    <button class="primary">登入</button>
+  </form>
+</main>
+<main id="home" class="home" hidden></main>
+<div id="desk" class="desk" hidden>
+  <div class="deskbar"><strong id="desk-name"></strong><span id="desk-note"></span>
+    <div class="actions"><button id="cad" class="small">Ctrl+Alt+Del</button><button id="full" class="small">全螢幕</button><button id="leave" class="small danger">中斷連線</button></div></div>
+  <div id="screen" class="screen"></div>
+</div>
+<script src="portal.js" type="module"></script>
+</body>
+</html>

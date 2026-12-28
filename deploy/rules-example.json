@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": 1000001,
+      "cve": ["CVE-2025-29927"],
+      "note": "Next.js 中介層繞過：外部請求不應帶有此標頭",
+      "rule": "SecRule REQUEST_HEADERS:x-middleware-subrequest \"@rx .\" \"id:1000001,phase:1,deny,status:403,log,msg:'CVE-2025-29927'\""
+    }
+  ]
+}

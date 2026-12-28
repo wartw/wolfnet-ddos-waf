@@ -1,0 +1,54 @@
+# 顯示卡驅動只在這個服務中執行。它沒有特權、網路與寫入檔案的權限，與 scrubd 主程式完全隔開。
+# 要指定顯示卡時，請用 systemctl edit scrubd-gpu 覆寫 ExecStart，加上 -device 名稱。
+[Unit]
+Description=scrubd GPU 運算服務
+Requires=scrubd-gpu.socket
+After=scrubd-gpu.socket
+
+[Service]
+# NVIDIA 的運算裝置檔要先由官方工具建立；其他顯示卡沒有這個工具，會自動略過。
+ExecStartPre=-+/usr/bin/nvidia-modprobe -c 0 -u
+ExecStart=/usr/local/bin/scrubd-gpu
+Restart=no
+TimeoutStopSec=5
+
+# 每次啟動使用臨時帳號；顯示卡的群組由安裝腳本依系統寫入 scrubd-gpu.service.d/groups.conf
+DynamicUser=yes
+CacheDirectory=scrubd-gpu
+CacheDirectoryMode=0700
+Environment=HOME=/var/cache/scrubd-gpu XDG_CACHE_HOME=/var/cache/scrubd-gpu RUSTICL_ENABLE=radeonsi,iris
+UMask=0077
+
+# 只能使用顯示卡的裝置檔
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+DeviceAllow=char-kfd rw
+DeviceAllow=char-nvidia* rw
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+IPAddressDeny=any
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+InaccessiblePaths=-/etc/scrubd -/var/lib/scrubd
+# 顯示卡驅動會在執行時產生機器碼，因此不能加上 MemoryDenyWriteExecute。
+MemoryMax=4G
+TasksMax=512
+Nice=10

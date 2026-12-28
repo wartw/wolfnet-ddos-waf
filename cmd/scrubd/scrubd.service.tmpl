@@ -1,0 +1,44 @@
+[Unit]
+Description={{Description}}
+After=network-online.target nftables.service
+Wants=network-online.target
+
+[Service]
+ExecStart={{Path | cmdEscape}}{{range Arguments}} {{. | cmd}}{{end}}
+Restart=always
+RestartSec=5
+LimitNOFILE=1048576
+# 5.11 以前的核心把 XDP 名單的記憶體算在這個上限
+LimitMEMLOCK=infinity
+TimeoutStopSec=45
+
+# 最小權限：只保留管理防火牆與使用低連接埠所需的能力
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+# DHCP 要回應還沒有 IP 的裝置，必須直接收送封包
+CapabilityBoundingSet=CAP_NET_RAW
+# XDP 需要 CAP_BPF；較舊的核心載入時還需要 CAP_PERFMON，scrubd 在啟動載入後就會永久放棄。
+# 獨立一行，較舊的 systemd 不認得時只會略過這一行
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON
+NoNewPrivileges=yes
+StateDirectory=scrubd
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET
+
+[Install]
+WantedBy=multi-user.target

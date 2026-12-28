@@ -1,0 +1,4 @@
+# 一律用 LF，避免腳本在 Linux 上無法執行
+* text=auto eol=lf
+*.o binary
+*.gz binary

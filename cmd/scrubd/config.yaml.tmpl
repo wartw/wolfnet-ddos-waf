@@ -1,0 +1,187 @@
+# scrubd 設定檔。修改後請執行 scrubd check，再重新啟動服務。
+# 內含機密，請保持只有管理者可以讀取。
+
+node:
+  name: {{.Name}}
+  data_dir: {{.DataDir}}
+
+# ── 流量清洗 ──────────────────────────────────────────────
+scrub:
+  enabled: true
+  mode: host          # host：保護本機；gateway：同時清洗轉送流量與啟用 NAT
+  dry_run: true       # 先觀察。確認沒有誤判後改為 false 才會真的阻擋
+  allowlist: []       # 永遠不封鎖的來源，請先填入管理用 IP，例如 ["203.0.113.10/32"]
+                      # 也請加入 DNS 伺服器、上游閘道與重要夥伴的 IP：
+                      # UDP 來源可以偽造，攻擊者可能冒用它們的位址誘使系統封鎖
+  per_source:         # 單一來源的上限，0 代表不檢查
+    pps: 20000
+    syn_per_sec: 200
+    mbps: 500
+    conns: 500        # 同時連線數；為了效能採分組計數，實際約在 500 到 820 之間生效
+  total_pps: 0        # 整體封包率告警門檻
+  strikes: 3          # 連續幾個週期（每 2 秒）超標才封鎖
+  block:
+    duration: 10m     # 再犯時每次加倍
+    max_duration: 24h
+
+# ── 防火牆、轉發、封包留樣（規則在 WEB 介面編輯）─────────────
+firewall:
+  enabled: true
+  sampling: true       # 保留攻擊封包樣本
+  sample_quota_mb: 500
+
+# ── GPU 加速（NVIDIA、AMD、Intel，用於掃描封包樣本）──────────────
+# auto：實測比 CPU 快才使用；prefer：可用就使用，把 CPU 留給清洗；off：停用
+# 沒有顯示卡或顯示卡出錯時，會自動改用 CPU。
+accel:
+  gpu: auto
+
+# ── 動態名單 ──────────────────────────────────────────────
+# 以下預設來源與應用特徵都有內建的備用來源（spamhaus-drop-v6 除外），主要來源失敗時自動切換。
+# 要自訂時，在該來源加上 backups: ["https://..."]；填 backups: [] 則停用備用來源。
+feeds:
+  enabled: true
+  ip_lists:
+    # 資料由 The Spamhaus Project 提供：https://www.spamhaus.org/drop/
+    - {name: spamhaus-drop-v4, url: "https://www.spamhaus.org/drop/drop_v4.json", interval: 24h}
+    - {name: spamhaus-drop-v6, url: "https://www.spamhaus.org/drop/drop_v6.json", interval: 24h}
+    # 同時出現在 3 份以上公開黑名單的 IP：https://github.com/stamparm/ipsum
+    - {name: ipsum, url: "https://raw.githubusercontent.com/stamparm/ipsum/master/levels/3.txt", interval: 24h}
+  kev:                # 美國 CISA 的「已遭利用漏洞」清單
+    url: "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+    inventory: []     # 你使用中的產品，例如 [{vendor: Fortinet, product: FortiOS}]
+  geo:                # 國家與 ASN 資料，供防火牆規則使用；每天約下載 65 MB
+    enabled: true
+    # 預設使用 https://github.com/sapics/ip-location-db（公眾領域），備用為 https://iptoasn.com
+    # country: {url: "https://...", backups: ["https://..."], interval: 24h}
+    # asn: {url: "https://...", backups: ["https://..."], interval: 24h}
+  # 外部加密 DNS 的名單，供「強制 DNS」封鎖；啟用 dns_filter 且為 gateway 模式時才會下載。
+  # 預設使用 https://github.com/dibdot/DoH-IP-blocklists（GPL-3.0）
+  # resolvers:
+  #   ipv4: {url: "https://...", backups: ["https://..."], interval: 24h}
+  #   ipv6: {url: "https://..."}
+  #   domains: {url: "https://..."}
+  rules: {}           # 自訂 CVE 過濾規則：local_file，或 url 加 public_key（必須簽章）
+
+# ── 封包層 CVE 偵測：安裝 Suricata 與 ET Open 規則後填入 eve.json 的位置 ──
+suricata:
+  eve_file: ""
+
+# ── 接收其他設備的日誌（Syslog）────────────────────────────
+# 防火牆、路由器、Linux 與 Windows 主機都可以送進來，納入分析、報表與自動封鎖。
+syslog:
+  enabled: false
+  udp: ":514"         # 空白代表不使用
+  tcp: ":514"
+  tls: ""             # 例如 ":6514"；跨越不信任的網路時請用 TLS
+  client_ca: ""       # 選填：設備必須出示由這張 CA 簽發的憑證（僅 TLS）
+  allow: []           # 必填：可以送日誌的設備，例如 ["10.0.0.1/32", "10.0.5.0/24"]
+  quota_mb: 1000      # 原始日誌（壓縮後）的空間上限，超過時刪除最舊的
+  score: true         # 用日誌中的登入失敗與入侵告警自動封鎖來源
+  ad_sync_accounts: []  # 會複寫 AD 目錄的同步帳號，例如 Entra Connect 的 ["MSOL_1a2b3c4d5e6f"]；沒列出的會視為竊取密碼
+  trust_udp: false    # UDP 來源可以偽造，預設不據此封鎖；設備只支援 UDP 且位於受保護的內網時才改為 true
+
+# ── 弱點掃描：找出自家設備的已知漏洞與危險設定 ─────────────────
+# 只能掃描這裡登記的網段；何時掃描、結果與處理狀態都在 WEB 介面。
+# 掃描只讀取對方提供的資訊，不猜密碼、不送攻擊程式，但仍可能讓老舊設備不穩，請先排除這類設備。
+vuln_scan:
+  enabled: false
+  authorized: false   # 改為 true 代表你擁有下列網段的設備，或已取得書面同意
+  targets: []         # 例如 ["192.168.1.0/24", "10.0.5.0/24"]
+  exclude: []         # 不可掃描的設備，例如 ["192.168.1.50/32"]
+  rate: 300           # 每秒最多建立幾個連線
+  snmp_community_file: ""   # 選填：讀取設備系統版本用的 SNMP 社群名稱，每行一個，權限 600
+  # 漏洞資料來自美國 NVD，備用為 https://github.com/fkie-cad/nvd-json-data-feeds
+  # 第一次約下載 130 MB，之後每天約 2 MB；比對在本機進行，不會送出設備資訊
+
+# ── 日誌自動分析與報表（在 WEB 介面查看與下載）──────────────────
+analysis:
+  enabled: true
+  retention_days: 180                 # 每小時統計的保存天數
+  reports: [daily, weekly, monthly]   # 自動產生的報表；不需要時改為 []
+
+# ── DNS 過濾：由同一台主機上的 AdGuard Home 負責，本系統監看並提供操作 ──
+dns_filter:
+  enabled: false
+  url: "http://127.0.0.1:3000"
+  user: ""
+  password_file: ""   # 例如 /etc/scrubd/adguard.pass，內容只放密碼，權限 600
+  dns_port: 53        # AdGuard Home 回答 DNS 的連接埠；「強制 DNS」會把內部裝置的查詢導向這裡
+
+# ── 應用程式控制與 SSL 解密檢查：只作用在轉送流量，需要 scrub.mode: gateway ──
+# 這裡只決定是否載入模組，規則、範圍與豁免都在 WEB 介面編輯。
+app_control:
+  enabled: false
+  fail_open: false    # 程式來不及判定時：false 捨棄封包、由用戶端重送；true 直接放行
+  # 應用特徵由 v2fly/domain-list-community 提供（MIT）；留空則只用內附的版本
+  url: "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat_plain.yml"
+  interval: 168h
+tls_inspect:
+  enabled: false
+  listen_port: 8445   # 只接受由本系統導向的連線，不需要對外開放
+  extra_ca_file: ""   # 內部網站使用自家 CA 時，填入該 CA 憑證（PEM）的位置
+
+# ── 網站過濾（WAF）：網站、防護模式、例外與路徑限制都在 WEB 介面編輯 ──────
+web_filter:
+  enabled: false
+  listen: ":443"
+  http_listen: ":80"  # 把訪客轉到 HTTPS；啟用下方的 acme 時改由它的 http_listen 負責
+  # 每個網址各自的憑證在 WEB 介面選擇，可以手動上傳或用 ACME 自動申請。
+  tls_cert: ""        # 選填：沒有選擇憑證的網址共用這一張
+  tls_key: ""
+  trusted_proxies: [] # 前面還有 CDN 或負載平衡器時，填入它們的網段
+  rate_per_sec: 50    # 單一來源每秒請求上限；個別網站可在介面另外設定
+  rate_burst: 200
+  max_body_mb: 10     # 上傳上限；個別網站可在介面另外設定
+
+# ── 自動憑證（ACME）：自動申請、續期 HTTPS 憑證 ─────────────────
+# 網域必須已指向這台主機，且外部能連到 80 埠。哪些網址要申請、各自使用哪個憑證機構，在 WEB 介面設定。
+acme:
+  enabled: false
+  agree_tos: false    # 改為 true 代表同意憑證機構的服務條款：https://letsencrypt.org/repository/
+  email: ""           # 選填
+  http_listen: ":80"  # 用於驗證網域，並把訪客轉到 HTTPS
+  staging: false      # 先用測試環境確認流程；測試憑證不受瀏覽器信任
+  # 以下是預設設定，使用 Let's Encrypt。要加上備用機構時改用下列寫法，依序嘗試：
+  # cas:
+  #   - {url: "https://acme-v02.api.letsencrypt.org/directory"}
+  #   - {url: "https://acme.zerossl.com/v2/DV90", eab_kid: "...", eab_key_file: /etc/scrubd/zerossl.key}
+
+# ── 主機偵測（XDR）：在 Linux 與 Windows 主機安裝代理，偵測入侵跡象並可隔離主機 ──
+# 主機註冊、監看路徑與隔離都在 WEB 介面操作。事件案件與告警通知一律啟用，不需要在這裡設定。
+edr:
+  enabled: false
+  listen: ":9444"     # 代理連入的位址，受保護的主機必須連得到；一律使用雙向憑證驗證
+
+# ── 堡壘機 ────────────────────────────────────────────────
+bastion:
+  enabled: false
+  listen: ":2222"
+  record_keys: true   # 錄影一併記錄鍵盤輸入；其中會包含使用者輸入的密碼
+  web:                # RDP 網頁入口，需在本機執行 Apache Guacamole 的 guacd 1.6.0 以上
+    enabled: false
+    listen: ":8444"
+    acme_host: ""     # 填入入口的網域後自動申請憑證；需要啟用 acme
+    guacd: "127.0.0.1:4822"
+  users: []
+  # - name: alice
+  #   authorized_keys: ["ssh-ed25519 AAAA..."]   # SSH 登入
+  #   password_hash: ""        # RDP 網頁入口登入，用 scrubd hash-password 產生
+  #   totp_secret: ""          # 用 scrubd totp alice 產生
+  #   targets: [web01, win01]  # 或 ["*"]
+  targets: []
+  # - {name: web01, address: "10.0.0.11:22", protocol: ssh, user: ops, key_file: /etc/scrubd/web01.key, host_key: "ssh-ed25519 AAAA..."}
+  # - {name: win01, address: "10.0.0.21:3389", protocol: rdp, cert_fingerprint: "aa:bb:...", user: ops, password_file: /etc/scrubd/win01.pass}
+  #   指紋用 scrubd rdp-fingerprint 10.0.0.21:3389 取得，並請與目標主機核對
+
+# ── WEB 管理介面（一律 HTTPS）──────────────────────────────
+admin:
+  enabled: true
+  listen: "127.0.0.1:9443"   # 建議維持只聽本機，再透過 SSH 轉送或 VPN 連入
+                             # 對外開放時，請在 WEB 介面「系統 → 登入限制」只允許管理用的 IP
+  acme_host: ""              # 填入管理介面的網域後自動申請憑證；網域名稱會出現在公開的憑證紀錄中
+  users:
+    - name: admin
+      password_hash: "{{.Hash}}"
+      totp_secret: "{{.TOTP}}"
+      role: admin            # admin 管理員；analyst 值班人員，只處理案件與主機；viewer 只能看

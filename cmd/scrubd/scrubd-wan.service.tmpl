@@ -1,0 +1,41 @@
+[Unit]
+Description={{Description}}
+Before=network-online.target
+After=network.target
+
+[Service]
+# 先載入撥號需要的核心模組；沒有使用 PPPoE 的主機缺少模組時不影響其他線路
+ExecStartPre=-+/sbin/modprobe -aq ppp_generic pppoe
+ExecStart={{Path | cmdEscape}}{{range Arguments}} {{. | cmd}}{{end}}
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+
+# 撥號與 DHCP 需要收發原始封包，因此與主程式分開執行，且不開啟任何對外的連接埠
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+StateDirectory=scrubd
+StateDirectoryMode=0700
+ProtectSystem=strict
+# pppd 會在 /run 建立程序編號檔
+ReadWritePaths=/run
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/ppp rw
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET AF_PPPOX
+
+[Install]
+WantedBy=multi-user.target
