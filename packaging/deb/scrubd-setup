@@ -1,0 +1,10 @@
+#!/bin/sh
+# 以 DEB 安裝後調整本機設定，選項與 install.sh 相同，例如：sudo scrubd-setup --gateway
+# 移除請使用 apt remove scrubd，避免套件資料庫與實際狀態不一致。
+for a in "$@"; do
+  if [ "$a" = --uninstall ]; then
+    echo "請改用：sudo apt remove scrubd" >&2
+    exit 1
+  fi
+done
+exec /usr/lib/scrubd/install.sh "$@"

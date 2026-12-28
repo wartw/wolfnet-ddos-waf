@@ -19,8 +19,12 @@ readonly MODULES=/etc/modules-load.d/scrubd.conf
 readonly BACKUPS=/var/backups/scrubd
 readonly AGENTS=/usr/local/share/scrubd/agents   # 供主機下載的代理程式
 readonly KEEP_BACKUPS=5
+readonly LOGIN_FILE=/etc/scrubd/initial-login.txt   # 套件安裝時存放首次登入資料，只有 root 可讀
 readonly GPU_BIN=/usr/local/bin/scrubd-gpu
 readonly GPU_UNIT=/etc/systemd/system/scrubd-gpu
+readonly IDS_BIN=/usr/local/sbin/scrubd-suricata   # 本系統專用的 Suricata，與發行版的服務分開
+readonly IDS_EVE=/var/log/scrubd-suricata/eve.json
+readonly IDS_MIN_KB=1800000                        # 載入完整規則約需 1 GB，記憶體太小時不安裝
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ACTION=install
@@ -28,10 +32,13 @@ GATEWAY=0
 START=1
 UPDATE_DEPS=1
 USE_GPU=1
+USE_IDS=1
 FORCE=0
+PACKAGED=0     # 由 DEB 套件呼叫：相依套件交給 apt，登入資料存檔而不顯示
 ALLOW=()
 PM=""          # 套件管理程式
 APT_READY=0    # 是否已更新過 apt 套件清單
+CONF_CHANGED=0 # 這次是否改過設定檔，需要重新啟動才會生效
 BACKUP=""      # 這次升級的備份目錄
 SWAPPED=0      # 已開始換版，失敗時需要復原
 NEWBIN=""      # 等待換上的新執行檔
@@ -48,6 +55,7 @@ usage() {
   --no-start          只安裝，不啟動服務
   --no-deps-update    只補裝缺少的套件，不更新已安裝的套件
   --no-gpu            不安裝 GPU 加速服務（預設只在偵測到顯示卡時安裝）
+  --no-suricata       不安裝封包規則偵測（Suricata）
   --force             允許換成較舊的版本
   --check             只檢查環境，不做任何變更
   --uninstall         移除程式與服務，保留設定、記錄與備份
@@ -81,7 +89,9 @@ parse_args() {
       --no-start) START=0 ;;
       --no-deps-update) UPDATE_DEPS=0 ;;
       --no-gpu) USE_GPU=0 ;;
+      --no-suricata) USE_IDS=0 ;;
       --force) FORCE=1 ;;
+      --packaged) PACKAGED=1 ;; # 供 DEB 套件使用，不列在說明中
       --check) ACTION=check ;;
       --uninstall) ACTION=uninstall ;;
       -h | --help) usage; exit 0 ;;
@@ -97,6 +107,8 @@ detect_system() {
   [[ -d /run/systemd/system ]] || die "這台主機沒有使用 systemd，無法安裝為系統服務（容器內也不支援）"
   local p
   for p in apt-get dnf yum zypper pacman; do
+    # 套件安裝途中 apt 已被鎖定，不能再呼叫它；相依套件由 DEB 的 Depends 補齊。
+    ((!PACKAGED)) || break
     if have "$p"; then PM=$p; break; fi
   done
   # os-release 由發行版提供；在子程序讀取，避免覆蓋本腳本的變數。
@@ -363,6 +375,94 @@ remove_gpu() {
   rmdir -- "$GPU_UNIT.service.d" 2>/dev/null || true
 }
 
+# set_conf 在設定檔填入一個值：set_conf <區段> <名稱> <原本的值> <新的值>。
+# 只有內容仍是原本的值時才修改，不會蓋掉管理者的設定；沒有修改時傳回失敗。
+set_conf() {
+  local tmp
+  tmp=$(mktemp "$CONF.XXXXXX")
+  if awk -v sec="$1:" -v key="$2:" -v old="$3" -v new="$4" '
+    /^[^ #]/ { inside = ($1 == sec) }
+    inside && !done && $1 == key && $2 == old { sub(/:[ ]*[^ ]+/, ": " new); done = 1 }
+    { print }
+    END { exit !done }' "$CONF" >"$tmp" && "$BIN" check -config "$tmp" >/dev/null; then
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$CONF"
+    if have restorecon; then restorecon "$CONF" || true; fi
+  else
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+# ids_in_use 判斷管理者是否已自行設定 Suricata：設定檔改過、已下載規則，或調整過服務。
+ids_in_use() {
+  have suricata || return 1
+  [[ ! -s /var/lib/suricata/rules/suricata.rules ]] || return 0
+  [[ ! -d /etc/systemd/system/suricata.service.d && ! -f /etc/systemd/system/suricata.service ]] || return 0
+  if have dpkg && dpkg --verify suricata 2>/dev/null | grep -q ' /etc/'; then return 0; fi
+  if have rpm && rpm -V suricata 2>/dev/null | grep -q ' /etc/suricata/'; then return 0; fi
+  return 1
+}
+
+# ids_package 安裝 Suricata。RHEL 系列的套件在 EPEL，需要先啟用這個套件庫。
+ids_package() {
+  if have suricata && have suricata-update; then return 0; fi
+  [[ -n $PM ]] || return 1
+  info "安裝 Suricata"
+  case $PM in
+    apt-get | zypper) pkg_install suricata suricata-update || pkg_install suricata ;;
+    dnf | yum) pkg_install epel-release && pkg_install suricata ;;
+    *) return 1 ;;
+  esac >/dev/null 2>&1 || true
+  have suricata && have suricata-update
+}
+
+# point_ids 讓 scrubd 讀取告警檔；管理者填過其他位置時不更動。
+point_ids() {
+  if set_conf suricata eve_file '""' "\"$1\""; then CONF_CHANGED=1; fi
+}
+
+# install_ids 安裝封包規則偵測：獨立的 Suricata 服務、每日更新的 ET Open 規則，並接上 scrubd。
+# 任何一步失敗都不影響其他防護。
+install_ids() {
+  ((USE_IDS)) || return 0
+  local dir=$HERE mem u
+  [[ -f $dir/scrubd-suricata ]] || dir=$HERE/deploy
+  if [[ ! -f $IDS_BIN ]] && ids_in_use; then
+    info "這台主機已有自行設定的 Suricata，保留原本的設定"
+    if [[ -r /var/log/suricata/eve.json ]]; then point_ids /var/log/suricata/eve.json; fi
+    return 0
+  fi
+  mem=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
+  if ((mem < IDS_MIN_KB)); then warn "記憶體不到 2 GB，不安裝封包規則偵測（Suricata）；其他功能不受影響"; return 0; fi
+  if [[ ! -f $dir/scrubd-suricata ]] || ! ids_package; then
+    warn "無法安裝 Suricata（套件庫沒有提供或連不上），暫時沒有封包規則偵測；其他功能不受影響"
+    return 0
+  fi
+  # 發行版的服務只監看 eth0 且沒有規則，由本系統的服務取代。
+  systemctl disable --quiet --now suricata.service 2>/dev/null || true
+  install -d -m 755 /usr/local/sbin
+  install -m 755 "$dir/scrubd-suricata" "$IDS_BIN"
+  for u in "$dir"/scrubd-suricata*.service "$dir"/scrubd-suricata*.timer; do install -m 644 "$u" /etc/systemd/system/; done
+  if have restorecon; then restorecon "$IDS_BIN" /etc/systemd/system/scrubd-suricata* || true; fi
+  systemctl daemon-reload
+  systemctl try-restart scrubd-suricata.service || true
+  if ! systemctl enable --quiet scrubd-suricata-refresh.timer || ! systemctl restart scrubd-suricata-refresh.timer; then
+    warn "封包規則偵測無法啟動，請執行 journalctl -u scrubd-suricata 檢查"
+    return 0
+  fi
+  point_ids "$IDS_EVE"
+  info "已安裝封包規則偵測（Suricata），正在背景下載規則，約幾分鐘後生效"
+}
+
+# remove_ids 移除本系統的 Suricata 服務；發行版的套件與設定不更動。
+remove_ids() {
+  [[ -f $IDS_BIN ]] || return 0
+  systemctl disable --quiet --now scrubd-suricata-refresh.timer 2>/dev/null || true
+  systemctl stop scrubd-suricata-refresh.service scrubd-suricata-rules.service scrubd-suricata.service 2>/dev/null || true
+  rm -f -- "$IDS_BIN" /etc/systemd/system/scrubd-suricata{,-rules,-refresh}.service /etc/systemd/system/scrubd-suricata-refresh.timer
+}
+
 # ensure_ppp 補齊 PPPoE 撥號需要的套件。並非每台主機都用得到，因此失敗時只提醒。
 ensure_ppp() {
   local need pkg lost
@@ -552,7 +652,14 @@ ask_allow() {
 # create_config 建立設定檔，並填入允許名單與執行模式。
 create_config() {
   local list
-  "$BIN" init
+  if ((PACKAGED)); then
+    # apt 會把畫面內容寫進記錄檔，因此密碼與動態碼密鑰只存到 root 才能讀的檔案（umask 077）。
+    mkdir -p "${LOGIN_FILE%/*}"
+    "$BIN" init >"$LOGIN_FILE.new" || { rm -f -- "$LOGIN_FILE.new"; die "無法建立設定檔"; }
+    mv -f "$LOGIN_FILE.new" "$LOGIN_FILE"
+  else
+    "$BIN" init
+  fi
   if ((${#ALLOW[@]})); then
     # 允許名單的格式是網段，單一 IP 要補上長度。
     list=$(for ip in "${ALLOW[@]}"; do
@@ -626,6 +733,7 @@ do_uninstall() {
   systemctl stop scrubd scrubd-wan 2>/dev/null || true
   if [[ -f $UNIT && -x $BIN ]]; then "$BIN" service uninstall >/dev/null; fi
   remove_gpu
+  remove_ids
   rm -f -- "$UNIT" "$WAN_UNIT" "$WAN_SYSCTL" "$BIN" "$AGENTS"/scrubd-agent-*
   rmdir "$AGENTS" "${AGENTS%/*}" 2>/dev/null || true
   if [[ $(readlink "$LINK" 2>/dev/null) == "$BIN" ]]; then rm -f -- "$LINK"; fi
@@ -658,6 +766,12 @@ keep_current() {
   fi
   ((WAS_ACTIVE)) || warn "服務目前沒有執行。啟動請執行：sudo systemctl start scrubd"
   install_gpu
+  install_ids
+  if ((CONF_CHANGED && WAS_ACTIVE)); then
+    info "重新啟動 scrubd，接上封包規則偵測"
+    systemctl restart scrubd
+    healthy || die "服務沒有正常啟動，請執行 journalctl -u scrubd 檢查"
+  fi
   notes
 }
 
@@ -696,6 +810,7 @@ do_install() {
   if [[ ! -f $CONF ]]; then create_config; fresh=1; fi
   if ((GATEWAY)); then enable_gateway; fi
   link_command
+  install_ids
   "$BIN" check >/dev/null
   install_unit
   wan_sysctl
@@ -719,7 +834,11 @@ do_install() {
     echo
     echo "接下來在自己的電腦執行下列指令，再用瀏覽器開啟 https://127.0.0.1:9443 ："
     echo "  ssh -L 9443:127.0.0.1:9443 你的帳號@這台主機"
-    echo "帳號、密碼與驗證器資料在上方，只會顯示這一次。"
+    if ((PACKAGED)); then
+      echo "帳號、密碼與驗證器資料請執行 sudo cat $LOGIN_FILE 查看，保存後請刪除該檔案。"
+    else
+      echo "帳號、密碼與驗證器資料在上方，只會顯示這一次。"
+    fi
   fi
 }
 

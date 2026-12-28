@@ -1,0 +1,6 @@
+[Unit]
+Description=檢查 scrubd 封包規則偵測的規則、線路與記錄大小
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/scrubd-suricata refresh

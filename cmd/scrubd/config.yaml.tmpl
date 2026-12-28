@@ -63,7 +63,7 @@ feeds:
   #   domains: {url: "https://..."}
   rules: {}           # 自訂 CVE 過濾規則：local_file，或 url 加 public_key（必須簽章）
 
-# ── 封包層 CVE 偵測：安裝 Suricata 與 ET Open 規則後填入 eve.json 的位置 ──
+# ── 封包層 CVE 偵測：安裝腳本會自動安裝 Suricata 與 ET Open 規則並填入位置 ──
 suricata:
   eve_file: ""
 
@@ -177,7 +177,7 @@ bastion:
 # ── WEB 管理介面（一律 HTTPS）──────────────────────────────
 admin:
   enabled: true
-  listen: "127.0.0.1:9443"   # 建議維持只聽本機，再透過 SSH 轉送或 VPN 連入
+  listen: {{.Listen}}   # 建議維持只聽本機，再透過 SSH 轉送或 VPN 連入
                              # 對外開放時，請在 WEB 介面「系統 → 登入限制」只允許管理用的 IP
   acme_host: ""              # 填入管理介面的網域後自動申請憑證；網域名稱會出現在公開的憑證紀錄中
   users:

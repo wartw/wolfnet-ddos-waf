@@ -1,0 +1,208 @@
+# 自動測試、編譯，並產生 DEB 與安裝光碟（ISO）。
+#
+# 每次推送到 main 或開 PR 都會執行，成品可在該次執行的頁面下載。
+# main 上的 VERSION 是還沒發行過的版本時，全部測試通過後會自動建立 GitHub Release。
+name: 編譯與發行
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: 測試、編譯、DEB
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: 決定版本
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(cat VERSION)
+          [[ $base =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if ! grep -qF "main.version=$base" README.md; then
+            echo "::error::VERSION（$base）與 README.md 的版本不同，請一併更新"
+            exit 1
+          fi
+          version="$base~ci$GITHUB_RUN_NUMBER" release=false
+          if [[ $GITHUB_REF == refs/heads/main ]] && ! gh release view "v$base" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            version=$base release=true
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "release=$release" >>"$GITHUB_OUTPUT"
+      - name: 檢查腳本
+        run: shellcheck -S warning deploy/install.sh deploy/scrubd-suricata packaging/*.sh packaging/*/*.sh packaging/iso/scrubd-installer packaging/deb/{scrubd-setup,postinst,prerm,postrm}
+      - name: 測試
+        run: go vet ./... && go test ./...
+      - name: 編譯
+        run: packaging/build-dist.sh "${{ steps.version.outputs.version }}"
+      - name: 打包 DEB
+        run: packaging/deb/build.sh "${{ steps.version.outputs.version }}" amd64 arm64 armv7 386
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deb
+          path: out/*.deb
+          compression-level: 0
+          if-no-files-found: error
+      - name: 製作測試升級用的舊版 DEB
+        run: |
+          rm -rf out
+          packaging/build-dist.sh 0.0.1 amd64 arm64
+          packaging/deb/build.sh 0.0.1 amd64 arm64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deb-old
+          path: out/*.deb
+          compression-level: 0
+          retention-days: 1
+
+  test-deb:
+    name: 測試 DEB（${{ matrix.os }}）
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: deb*
+          path: deb
+      - name: 安裝、升級、移除
+        run: |
+          arch=$(dpkg --print-architecture)
+          sudo packaging/deb/test.sh deb/deb-old/*_"$arch".deb deb/deb/*_"$arch".deb
+
+  iso:
+    name: 製作 ISO（${{ matrix.arch }}）
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deb
+          path: deb
+      - name: 安裝製作工具
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mmdebstrap squashfs-tools xorriso mtools dosfstools grub-common
+      - name: 製作 ISO
+        run: |
+          sudo packaging/iso/build.sh "${{ needs.build.outputs.version }}" deb/*_${{ matrix.arch }}.deb
+          sudo chown -R "$USER" out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iso-${{ matrix.arch }}
+          path: out/*
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
+  test-iso:
+    name: 測試 ISO（${{ matrix.layout }}，${{ matrix.firmware }}）
+    needs: iso
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { layout: ext4, disks: 1, firmware: bios, net: dhcp }
+          - { layout: raid1, disks: 2, firmware: uefi, net: static }
+          - { layout: raid5, disks: 3, firmware: bios, net: dhcp }
+          - { layout: raid10, disks: 4, firmware: uefi, net: dhcp }
+          - { layout: zfs, disks: 1, firmware: uefi, net: dhcp }
+          - { layout: zfs-mirror, disks: 2, firmware: uefi, net: static }
+          - { layout: zfs-raidz1, disks: 3, firmware: bios, net: dhcp }
+          - { layout: zfs-raidz2, disks: 4, firmware: bios, net: dhcp }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: iso-amd64
+          path: iso
+      - name: 準備虛擬機
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf python3-pexpect python3-pyte
+          sudo chmod 666 /dev/kvm
+      - name: 操作安裝畫面，裝好後開機，再拔掉一顆硬碟開機
+        run: |
+          python3 packaging/iso/test.py iso/*.iso --layout ${{ matrix.layout }} --disks ${{ matrix.disks }} \
+            --firmware ${{ matrix.firmware }} --net ${{ matrix.net }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-iso-${{ matrix.layout }}
+          path: test-output
+          retention-days: 7
+
+  release:
+    name: 發行
+    needs: [build, test-deb, test-iso]
+    if: needs.build.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deb
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: iso-*
+          merge-multiple: true
+          path: release
+      - name: 計算雜湊
+        run: cd release && sha256sum -- * >SHA256SUMS && ls -l
+      - name: 簽署來源證明
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: release/SHA256SUMS
+      - name: 建立 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          sed "s/@VERSION@/$VERSION/g" packaging/release-notes.md >notes.md
+          gh release create "v$VERSION" release/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "scrubd $VERSION" --notes-file notes.md

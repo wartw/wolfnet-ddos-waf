@@ -1,0 +1,15 @@
+Package: scrubd
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: wolfnet-ddos-waf <noreply@github.com>
+Installed-Size: @SIZE@
+Depends: nftables, iproute2, ca-certificates, kmod, procps, systemd, systemd-timesyncd | time-daemon
+Recommends: ppp, suricata, suricata-update
+Section: net
+Priority: optional
+Homepage: https://github.com/wartw/wolfnet-ddos-waf
+Description: DDoS scrubbing, firewall, WAF and bastion host
+ DDoS 清洗、防火牆、網站過濾（WAF）與堡壘機，以 WEB 介面管理。
+ .
+ 安裝後為觀察模式，不會阻擋流量。首次登入資料在 /etc/scrubd/initial-login.txt，
+ 只有 root 可以讀取。
